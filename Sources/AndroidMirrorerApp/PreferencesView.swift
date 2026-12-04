@@ -45,5 +45,6 @@ struct PreferencesView: View {
         }
         .padding(20)
         .frame(width: 420)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

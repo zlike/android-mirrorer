@@ -6,6 +6,7 @@ struct MirroringPanel: View {
     @ObservedObject var viewModel: MirrorerViewModel
     @AppStorage(VirtualDisplayApp.appKey) private var virtualDisplayApp = ""
     let onPinChanged: (Bool) -> Void
+    let onOpenSettings: () -> Void
     @State private var showPairing = false
     @State private var showAdvanced = false
     @State private var showForgetConfirmation = false
@@ -245,7 +246,7 @@ struct MirroringPanel: View {
                     .buttonStyle(.plain)
             }
             Button("Settings…") {
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                onOpenSettings()
             }
             .font(.system(size: 11))
             .buttonStyle(.plain)
