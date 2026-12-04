@@ -1,5 +1,10 @@
 import Foundation
 
+public enum QRPairingStage: Equatable, Sendable {
+    case cacheLookupStarted, cacheLookupFailed, cacheEndpointReady
+    case handshakeStarted, handshakeFailed, paired
+}
+
 public struct ADBClient: Sendable {
     public let executable: URL
     private let runner: any ADBCommandRunning
@@ -25,15 +30,34 @@ public struct ADBClient: Sendable {
     }
 
     @discardableResult
-    public func pair(service: WirelessService, code: String) async throws -> String {
+    public func pair(
+        service: WirelessService, code: String,
+        onStage: @Sendable (QRPairingStage) async -> Void = { _ in }
+    ) async throws -> String {
         guard service.kind == .pairing else {
             throw ADBError.invalidInput("Select a pairing service, not a connection service.")
         }
         // NWBrowser and ADB do not share discovery caches. Resolve in ADB's cache
         // once before pairing instead of treating a browser event as ADB readiness.
-        let services = try await execute(["mdns", "services"])
-        let address = try Self.pairingAddress(for: service, in: services)
-        return try await pair(address: address, code: code)
+        await onStage(.cacheLookupStarted)
+        let address: String
+        do {
+            let services = try await execute(["mdns", "services"])
+            address = try Self.pairingAddress(for: service, in: services)
+        } catch {
+            await onStage(.cacheLookupFailed)
+            throw error
+        }
+        await onStage(.cacheEndpointReady)
+        await onStage(.handshakeStarted)
+        do {
+            let result = try await pair(address: address, code: code)
+            await onStage(.paired)
+            return result
+        } catch {
+            await onStage(.handshakeFailed)
+            throw error
+        }
     }
 
     static func pairingAddress(for service: WirelessService, in output: String) throws -> String {

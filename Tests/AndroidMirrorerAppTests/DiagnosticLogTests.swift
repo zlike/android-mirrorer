@@ -6,10 +6,15 @@ import Testing
 private struct FailedPairRunner: ADBCommandRunning {
     func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
-            continuation.finish(throwing: ADBError.commandFailed(
-                status: 1,
-                message: "protocol fault (couldn't read status message): 192.0.2.1 secret-code private-device"
-            ))
+            if command.arguments == ["mdns", "services"] {
+                continuation.yield(Data("studio-test _adb-tls-pairing._tcp 192.0.2.1:1234\n".utf8))
+                continuation.finish()
+            } else {
+                continuation.finish(throwing: ADBError.commandFailed(
+                    status: 1,
+                    message: "protocol fault (couldn't read status message): 192.0.2.1 secret-code private-device"
+                ))
+            }
         }
     }
 }
@@ -19,18 +24,26 @@ private struct FailedPairRunner: ADBCommandRunning {
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appendingPathComponent("diagnostics.log")
     let logger = DiagnosticLog(url: url)
+    let model = MirrorerViewModel(diagnosticLog: logger)
     let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: FailedPairRunner())
     do {
-        try await client.pair(address: "192.0.2.1:1234", code: "secret-code")
+        try await client.pair(service: WirelessService(name: "studio-test", kind: .pairing),
+                              code: "secret-code") { stage in
+            await model.record(DiagnosticLog.Event(stage: stage))
+        }
         Issue.record("Expected synthetic pairing failure")
     } catch {
         try logger.record(.qrPairFailed, error: error, elapsed: 0.125)
     }
     let text = try String(contentsOf: url, encoding: .utf8)
+    #expect(text.contains("event=pairing.qr.cache_lookup.started"))
+    #expect(text.contains("event=pairing.qr.cache_endpoint.ready"))
+    #expect(text.contains("event=pairing.qr.handshake.failed"))
     #expect(text.contains("event=pairing.qr.failed error=adb_protocol_fault elapsed_ms=125"))
     #expect(!text.contains("secret-code"))
     #expect(!text.contains("192.0.2.1"))
     #expect(!text.contains("private-device"))
+    #expect(!text.contains("studio-test"))
 }
 
 @MainActor @Test func diagnosticsStayBoundedAndReportWriteFailure() throws {

@@ -153,8 +153,11 @@ struct PairingView: View {
         let started = Date()
         viewModel.record(.qrServiceMatched)
         viewModel.record(.qrPairStarted)
+        let model = viewModel
         do {
-            _ = try await client.pair(address: service.adbAddress, code: qr.password)
+            _ = try await client.pair(service: service, code: qr.password) { stage in
+                await model.record(DiagnosticLog.Event(stage: stage))
+            }
             viewModel.record(.qrPairSucceeded, elapsed: Date().timeIntervalSince(started))
             status = "Paired. Choose the advertised connection or enter its address."
         } catch {

@@ -346,17 +346,32 @@ import Testing
     @Test func servicePairingPreflightsCacheAndUsesExplicitEndpoint() async throws {
         let runner = PairingCacheRunner()
         let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner)
+        let stages = PairingStages()
         _ = try await client.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
-                                  code: "synthetic-only")
+                                  code: "synthetic-only") { stage in await stages.append(stage) }
         #expect(runner.commands == [["mdns", "services"], ["pair", "192.0.2.3:34567"]])
+        #expect(await stages.values == [.cacheLookupStarted, .cacheEndpointReady, .handshakeStarted, .paired])
         let unavailable = RecordingRunner(response: "List of discovered mdns services\n")
         let unavailableClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: unavailable)
+        let failedStages = PairingStages()
         await #expect(throws: ADBError.self) {
             try await unavailableClient.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
-                                             code: "synthetic-only")
+                                             code: "synthetic-only") { stage in await failedStages.append(stage) }
         }
+        #expect(await failedStages.values == [.cacheLookupStarted, .cacheLookupFailed])
         #expect(unavailable.arguments == ["mdns", "services"])
         #expect(unavailable.standardInput == nil)
+
+        let handshakeClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                            runner: PairingCacheRunner(failHandshake: true))
+        let handshakeStages = PairingStages()
+        await #expect(throws: ADBError.self) {
+            try await handshakeClient.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
+                                           code: "synthetic-only") { stage in await handshakeStages.append(stage) }
+        }
+        #expect(await handshakeStages.values == [
+            .cacheLookupStarted, .cacheEndpointReady, .handshakeStarted, .handshakeFailed
+        ])
     }
 }
 
@@ -400,7 +415,9 @@ private struct PairingFailureRunner: ADBCommandRunning {
 
 private final class PairingCacheRunner: ADBCommandRunning, @unchecked Sendable {
     private let lock = NSLock()
+    private let failHandshake: Bool
     private var storedCommands: [[String]] = []
+    init(failHandshake: Bool = false) { self.failHandshake = failHandshake }
     var commands: [[String]] {
         lock.lock()
         defer { lock.unlock() }
@@ -413,12 +430,17 @@ private final class PairingCacheRunner: ADBCommandRunning, @unchecked Sendable {
         lock.unlock()
         let response = command.arguments == ["mdns", "services"]
             ? "List of discovered mdns services\nstudio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567\n"
-            : "Enter pairing code: Successfully paired to synthetic endpoint\n"
+            : (failHandshake ? "Failed: synthetic failure\n" : "Enter pairing code: Successfully paired to synthetic endpoint\n")
         return AsyncThrowingStream { continuation in
             continuation.yield(Data(response.utf8))
             continuation.finish()
         }
     }
+}
+
+private actor PairingStages {
+    private(set) var values: [QRPairingStage] = []
+    func append(_ stage: QRPairingStage) { values.append(stage) }
 }
 
 private actor RetryRecorder {

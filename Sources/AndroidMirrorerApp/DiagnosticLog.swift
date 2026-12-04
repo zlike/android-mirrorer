@@ -17,6 +17,12 @@ final class DiagnosticLog {
         case discoveryFailed = "wireless.discovery.failed"
         case qrCreated = "pairing.qr.created"
         case qrServiceMatched = "pairing.qr.service_matched"
+        case qrCacheLookupStarted = "pairing.qr.cache_lookup.started"
+        case qrCacheLookupFailed = "pairing.qr.cache_lookup.failed"
+        case qrCacheEndpointReady = "pairing.qr.cache_endpoint.ready"
+        case qrHandshakeStarted = "pairing.qr.handshake.started"
+        case qrHandshakeFailed = "pairing.qr.handshake.failed"
+        case qrPaired = "pairing.qr.handshake.paired"
         case qrPairStarted = "pairing.qr.started"
         case qrPairSucceeded = "pairing.qr.succeeded"
         case qrPairFailed = "pairing.qr.failed"
@@ -42,6 +48,16 @@ final class DiagnosticLog {
         case videoReady = "session.video.ready"
         case audioReady = "session.audio.ready"
         case audioUnavailable = "session.audio.unavailable"
+        init(stage: QRPairingStage) {
+            switch stage {
+            case .cacheLookupStarted: self = .qrCacheLookupStarted
+            case .cacheLookupFailed: self = .qrCacheLookupFailed
+            case .cacheEndpointReady: self = .qrCacheEndpointReady
+            case .handshakeStarted: self = .qrHandshakeStarted
+            case .handshakeFailed: self = .qrHandshakeFailed
+            case .paired: self = .qrPaired
+            }
+        }
     }
 
     static var defaultURL: URL {
