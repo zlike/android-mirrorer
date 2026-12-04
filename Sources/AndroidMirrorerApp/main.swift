@@ -7,7 +7,15 @@ struct AndroidMirrorerApp: App {
 
     var body: some Scene {
         Settings {
-            PreferencesView()
+            EmptyView()
+        }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    appDelegate.openSettings(nil)
+                }
+                .keyboardShortcut(",")
+            }
         }
     }
 }

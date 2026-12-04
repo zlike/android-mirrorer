@@ -27,7 +27,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
     private var chromeRefits = 0
     private let savedFrameKey = "mirrorPanelFrame"
 
-    init(viewModel: MirrorerViewModel, statusItem: NSStatusItem?) {
+    init(viewModel: MirrorerViewModel, statusItem: NSStatusItem?, onOpenSettings: @escaping () -> Void) {
         self.viewModel = viewModel
         self.statusItem = statusItem
         panel = MirrorPanel(
@@ -38,7 +38,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
         )
         super.init()
         panel.delegate = self
-        configureContent()
+        configureContent(onOpenSettings: onOpenSettings)
         configurePanel()
         installOutsideClickMonitors()
         viewModel.$videoPixelSize.removeDuplicates().dropFirst().sink { [weak self] video in
@@ -214,7 +214,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
         panel.maxSize = anchoredSize
     }
 
-    private func configureContent() {
+    private func configureContent(onOpenSettings: @escaping () -> Void) {
         let visualEffect = NSVisualEffectView()
         visualEffect.material = .hudWindow
         visualEffect.blendingMode = .behindWindow
@@ -223,9 +223,9 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
         visualEffect.layer?.cornerRadius = 14
         visualEffect.layer?.masksToBounds = true
 
-        let host = NSHostingView(rootView: MirroringPanel(viewModel: viewModel) { [weak self] pinned in
+        let host = NSHostingView(rootView: MirroringPanel(viewModel: viewModel, onPinChanged: { [weak self] pinned in
             self?.setPinned(pinned)
-        })
+        }, onOpenSettings: onOpenSettings))
         host.translatesAutoresizingMaskIntoConstraints = false
         visualEffect.addSubview(host)
         NSLayoutConstraint.activate([
