@@ -167,6 +167,12 @@ final class MirrorerViewModel: ObservableObject {
         }
     }
 
+    func stopWirelessDiscoveryIfUnneeded() {
+        if approvedWirelessIDs.isEmpty {
+            stopWirelessDiscovery()
+        }
+    }
+
     private func stopWirelessDiscovery() {
         wirelessTask?.cancel()
         wirelessTask = nil

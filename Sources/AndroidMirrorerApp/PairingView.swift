@@ -11,7 +11,7 @@ struct PairingView: View {
     @State private var status = ""
     @State private var isWorking = false
     @State private var qr: QRPairing?
-    @State private var rememberService = true
+    @State private var rememberService = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -47,7 +47,7 @@ struct PairingView: View {
                 Task { await connect() }
             }
             .disabled(isWorking || connectAddress.isEmpty || viewModel.adbClient == nil)
-            Toggle("Remember approved Wi-Fi services for reconnect", isOn: $rememberService)
+            Toggle("Remember selected advertised services for reconnect", isOn: $rememberService)
                 .font(.caption)
             ForEach(viewModel.wirelessServices.filter { $0.kind == .connect }, id: \.id) { service in
                 Button("Connect to \(service.name)") {
@@ -75,8 +75,14 @@ struct PairingView: View {
         .padding(20)
         .frame(width: 390)
         .task { viewModel.startWirelessDiscovery() }
+        .onDisappear { viewModel.stopWirelessDiscoveryIfUnneeded() }
         .onChange(of: viewModel.wirelessServices) { _, snapshot in
             Task { await pairMatchingQR(in: snapshot) }
+        }
+        .onChange(of: isWorking) { _, working in
+            if !working {
+                Task { await pairMatchingQR(in: viewModel.wirelessServices) }
+            }
         }
     }
 
