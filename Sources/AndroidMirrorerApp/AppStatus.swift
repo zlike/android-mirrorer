@@ -37,9 +37,7 @@ enum DisplayMode: String, CaseIterable, Identifiable {
 @MainActor
 final class MirrorerViewModel: ObservableObject {
     @Published var status: AppStatus = .disconnected
-    @Published var displayMode: DisplayMode = DisplayMode(
-        rawValue: UserDefaults.standard.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
-    ) ?? .virtual
+    @Published var displayMode: DisplayMode
     @Published var isPinned = false
     @Published var isMuted = false
     @Published var isScreenOff = false
@@ -50,9 +48,23 @@ final class MirrorerViewModel: ObservableObject {
     @Published var isStarting = false
     @Published var isStopping = false
     @Published var audioStatus = ""
+    @Published var wirelessServices: [WirelessService] = []
+    @Published var wirelessStatus = ""
     weak var coordinator: StreamCoordinator?
     private(set) var adbClient: ADBClient?
     private var trackingTask: Task<Void, Never>?
+    private var wirelessTask: Task<Void, Never>?
+    private var reconnectEventsTask: Task<Void, Never>?
+    private var reconnect: WirelessReconnect?
+    private let defaults: UserDefaults
+    private let approvedServicesKey = "approvedWirelessServiceIDs"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        displayMode = DisplayMode(
+            rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
+        ) ?? .virtual
+    }
 
     var hasActiveStream: Bool {
         status == .streaming
@@ -61,9 +73,12 @@ final class MirrorerViewModel: ObservableObject {
     func startDeviceTracking() {
         guard trackingTask == nil else { return }
         do {
-            let path = UserDefaults.standard.string(forKey: "adbPathOverride") ?? ""
+            let path = defaults.string(forKey: "adbPathOverride") ?? ""
             let client = try ADBClient(executable: path.isEmpty ? nil : URL(fileURLWithPath: path))
             adbClient = client
+            if !approvedWirelessIDs.isEmpty {
+                startWirelessDiscovery()
+            }
             trackingTask = Task { [weak self] in
                 do {
                     for try await devices in client.trackDevices() {
@@ -84,6 +99,84 @@ final class MirrorerViewModel: ObservableObject {
     func stopDeviceTracking() {
         trackingTask?.cancel()
         trackingTask = nil
+        stopWirelessDiscovery()
+    }
+
+    var approvedWirelessIDs: Set<String> {
+        Set(defaults.stringArray(forKey: approvedServicesKey) ?? [])
+    }
+
+    func startWirelessDiscovery() {
+        guard wirelessTask == nil, let client = adbClient else { return }
+        let reconnect = WirelessReconnect(client: client)
+        self.reconnect = reconnect
+        let approved = approvedWirelessIDs
+        reconnectEventsTask = Task { [weak self] in
+            for await event in reconnect.events {
+                guard let self else { return }
+                switch event {
+                case .connecting(_, let attempt): self.wirelessStatus = "Reconnecting over Wi-Fi (attempt \(attempt))."
+                case .connected: self.wirelessStatus = "Wi-Fi connection established."
+                case .failed(_, _, let reason): self.wirelessStatus = "Wi-Fi reconnect failed: \(reason)"
+                case .exhausted: self.wirelessStatus = "Wi-Fi reconnect paused until the service changes."
+                }
+            }
+        }
+        wirelessTask = Task { [weak self] in
+            await reconnect.setApprovedServiceIDs(approved)
+            do {
+                for try await event in WirelessDiscovery().events() {
+                    guard let self else { return }
+                    switch event {
+                    case .services(let services):
+                        self.wirelessServices = services
+                        await reconnect.update(services)
+                    case .waiting(_, let reason):
+                        self.wirelessStatus = "Wireless discovery is waiting: \(reason)"
+                    case .ready:
+                        self.wirelessStatus = ""
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.wirelessStatus = "Wireless discovery failed: \(error.localizedDescription)"
+                self.wirelessTask = nil
+                self.reconnectEventsTask?.cancel()
+                self.reconnectEventsTask = nil
+                self.reconnect = nil
+                self.wirelessServices = []
+                await reconnect.stop()
+            }
+        }
+    }
+
+    func rememberWirelessService(_ service: WirelessService) {
+        guard service.kind == .connect else { return }
+        var ids = approvedWirelessIDs
+        ids.insert(service.id)
+        defaults.set(Array(ids).sorted(), forKey: approvedServicesKey)
+        if let reconnect {
+            Task { await reconnect.setApprovedServiceIDs(ids) }
+        }
+    }
+
+    func forgetWirelessServices() {
+        defaults.removeObject(forKey: approvedServicesKey)
+        if let reconnect {
+            Task { await reconnect.setApprovedServiceIDs([]) }
+        }
+    }
+
+    private func stopWirelessDiscovery() {
+        wirelessTask?.cancel()
+        wirelessTask = nil
+        reconnectEventsTask?.cancel()
+        reconnectEventsTask = nil
+        if let reconnect {
+            Task { await reconnect.stop() }
+        }
+        reconnect = nil
+        wirelessServices = []
     }
 
     func retryDeviceTracking() {

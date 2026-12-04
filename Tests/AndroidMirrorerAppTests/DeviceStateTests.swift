@@ -1,4 +1,5 @@
 import ADBKit
+import Foundation
 import Testing
 @testable import AndroidMirrorerApp
 
@@ -20,4 +21,21 @@ import Testing
     model.updateDevices(try DeviceTrackParser.parseSnapshot("abc unauthorized\n"))
     #expect(model.status == .error("Authorize USB or Wireless Debugging on your phone."))
     #expect(!model.hasActiveStream)
+}
+
+@MainActor @Test func onlyApprovedConnectionServicesAreRememberedAndRevocable() throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = MirrorerViewModel(defaults: defaults)
+    let pairing = WirelessService(name: "pairing", kind: .pairing)
+    let connection = WirelessService(name: "connection", kind: .connect)
+    model.rememberWirelessService(pairing)
+    #expect(model.approvedWirelessIDs.isEmpty)
+    model.rememberWirelessService(connection)
+    #expect(model.approvedWirelessIDs == [connection.id])
+    let reloaded = MirrorerViewModel(defaults: defaults)
+    #expect(reloaded.approvedWirelessIDs == [connection.id])
+    reloaded.forgetWirelessServices()
+    #expect(reloaded.approvedWirelessIDs.isEmpty)
 }

@@ -11,8 +11,7 @@ struct PairingView: View {
     @State private var status = ""
     @State private var isWorking = false
     @State private var qr: QRPairing?
-    @State private var services: [WirelessService] = []
-    @State private var discoveryStatus = ""
+    @State private var rememberService = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -48,14 +47,20 @@ struct PairingView: View {
                 Task { await connect() }
             }
             .disabled(isWorking || connectAddress.isEmpty || viewModel.adbClient == nil)
-            ForEach(services.filter { $0.kind == .connect }, id: \.id) { service in
+            Toggle("Remember approved Wi-Fi services for reconnect", isOn: $rememberService)
+                .font(.caption)
+            ForEach(viewModel.wirelessServices.filter { $0.kind == .connect }, id: \.id) { service in
                 Button("Connect to \(service.name)") {
-                    Task { await connect(to: service.adbAddress) }
+                    Task { await connect(to: service.adbAddress, service: service) }
                 }
                 .disabled(isWorking || viewModel.adbClient == nil)
             }
-            if !discoveryStatus.isEmpty {
-                Text(discoveryStatus).font(.caption).foregroundStyle(.secondary)
+            Button("Forget remembered Wi-Fi services") {
+                viewModel.forgetWirelessServices()
+            }
+            .font(.caption)
+            if !viewModel.wirelessStatus.isEmpty {
+                Text(viewModel.wirelessStatus).font(.caption).foregroundStyle(.secondary)
             }
             if !status.isEmpty {
                 Text(status)
@@ -69,7 +74,10 @@ struct PairingView: View {
         }
         .padding(20)
         .frame(width: 390)
-        .task { await browse() }
+        .task { viewModel.startWirelessDiscovery() }
+        .onChange(of: viewModel.wirelessServices) { _, snapshot in
+            Task { await pairMatchingQR(in: snapshot) }
+        }
     }
 
     private func pair() async {
@@ -89,46 +97,32 @@ struct PairingView: View {
         await connect(to: connectAddress)
     }
 
-    private func connect(to address: String) async {
+    private func connect(to address: String, service: WirelessService? = nil) async {
         guard let client = viewModel.adbClient else { return }
         isWorking = true
         defer { isWorking = false }
         do {
             _ = try await client.connect(address: address)
+            if rememberService, let service {
+                viewModel.rememberWirelessService(service)
+            }
             status = "Connected. Select the device in the panel."
         } catch {
             status = error.localizedDescription
         }
     }
 
-    private func browse() async {
+    private func pairMatchingQR(in services: [WirelessService]) async {
+        guard let qr, let service = services.first(where: { qr.matches($0) }),
+              let client = viewModel.adbClient, !isWorking else { return }
+        self.qr = nil
+        isWorking = true
+        defer { isWorking = false }
         do {
-            for try await event in WirelessDiscovery().events() {
-                switch event {
-                case .services(let snapshot):
-                    services = snapshot
-                    if let qr, let service = snapshot.first(where: { qr.matches($0) }),
-                       let client = viewModel.adbClient, !isWorking {
-                        self.qr = nil
-                        isWorking = true
-                        do {
-                            _ = try await client.pair(address: service.adbAddress, code: qr.password)
-                            status = "Paired. Choose the advertised connection or enter its address."
-                        } catch {
-                            status = error.localizedDescription
-                        }
-                        isWorking = false
-                    }
-                case .waiting(_, let reason):
-                    discoveryStatus = "Wireless discovery is waiting: \(reason)"
-                case .ready:
-                    discoveryStatus = ""
-                }
-            }
+            _ = try await client.pair(address: service.adbAddress, code: qr.password)
+            status = "Paired. Choose the advertised connection or enter its address."
         } catch {
-            if !Task.isCancelled {
-                discoveryStatus = "Wireless discovery failed: \(error.localizedDescription)"
-            }
+            status = error.localizedDescription
         }
     }
 

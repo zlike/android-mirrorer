@@ -27,6 +27,9 @@ Debugging. Pairing still requires the user to enable Wireless Debugging on the
 device. Organization-managed devices may prohibit debugging or screen capture;
 the app does not bypass those policies.
 
+The current app requires manual selection when both USB and Wi-Fi transports
+are present; it does not yet switch an active stream automatically between them.
+
 ## Device test
 
 Only enable Developer options and Wireless Debugging on a device you are
@@ -36,6 +39,10 @@ choose **Pair…**, scan its QR code using the phone's Wireless Debugging pairin
 screen, or enter the pairing address and code locally. Choose the advertised
 connection or enter the separate connection IP:port. Do not share pairing codes
 or QR images. Select the connected device and choose **Mirror**.
+When the reconnect checkbox is enabled, explicitly connecting to an advertised
+Wi-Fi service remembers its ID and retries that approved service as it appears
+while the app runs. Use **Forget remembered Wi-Fi services** to revoke this
+app's reconnect approvals. ADB's shared server has independent reconnect behavior.
 
 The default is a virtual display with `stay_awake=false`. Some devices have no
 launcher on that display, so it may appear blank. Main display mirroring can be
