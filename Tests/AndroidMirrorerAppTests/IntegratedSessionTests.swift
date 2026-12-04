@@ -1,7 +1,9 @@
 import ADBKit
+import Combine
 import Foundation
 import InputMapper
 import MediaPipeline
+import Metal
 import ScrcpyCore
 import Testing
 @testable import AndroidMirrorerApp
@@ -19,29 +21,157 @@ private actor CommandRecorder {
 
 private struct FixtureRunner: ADBCommandRunning {
     let recorder: CommandRecorder
+    var stopGate: FixtureGate? = nil
 
     func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
+                await Task.yield()
+                guard !Task.isCancelled else {
+                    continuation.finish(throwing: CancellationError())
+                    return
+                }
                 await recorder.record(command)
                 if command.arguments.contains("tcp:0") {
                     continuation.yield(Data("2345\n".utf8))
                 }
                 continuation.finish()
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
     func launch(_ command: ADBCommand) async throws -> any ADBRunningProcess {
         await recorder.record(command)
-        return FixtureProcess()
+        return FixtureProcess(stopGate: stopGate)
     }
 }
 
+private actor FixtureGate {
+    private(set) var started = false
+    private(set) var count = 0
+    private var released = false
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        started = true
+        count += 1
+        guard !released else { return }
+        await withCheckedContinuation { continuations.append($0) }
+    }
+
+    func release() {
+        released = true
+        for continuation in continuations { continuation.resume() }
+        continuations.removeAll()
+    }
+}
+
+private actor HoldingSocket: ScrcpySocket {
+    private var input: Data
+    private var closed = false
+    private var pendingRead: CheckedContinuation<Data, Never>?
+    private let firstReadGate: FixtureGate?
+    private let checksCancellation: Bool
+    private var firstRead = true
+
+    init(_ input: Data = Data(), firstReadGate: FixtureGate? = nil, checksCancellation: Bool = true) {
+        self.input = input
+        self.firstReadGate = firstReadGate
+        self.checksCancellation = checksCancellation
+    }
+
+    func receive(maximum: Int) async throws -> Data {
+        if firstRead {
+            firstRead = false
+            await firstReadGate?.wait()
+            if checksCancellation { try Task.checkCancellation() }
+        }
+        if !input.isEmpty {
+            let chunk = Data(input.prefix(maximum))
+            input.removeFirst(chunk.count)
+            return chunk
+        }
+        if closed { return Data() }
+        return await withCheckedContinuation { pendingRead = $0 }
+    }
+
+    func send(_ data: Data) async throws {}
+
+    func close() async {
+        closed = true
+        pendingRead?.resume(returning: Data())
+        pendingRead = nil
+    }
+}
+
+private actor HoldingSocketFactory: ScrcpySocketFactory {
+    private var sockets: [HoldingSocket]
+    init(_ sockets: [HoldingSocket]) { self.sockets = sockets }
+    func connect(port: UInt16) async throws -> any ScrcpySocket {
+        guard port == 2345, !sockets.isEmpty else { throw ADBError.invalidInput("Unexpected socket") }
+        return sockets.removeFirst()
+    }
+}
+
+private enum FixtureTimeout: Error { case elapsed }
+
+@MainActor private final class DeferredDisconnects {
+    private var actions: [@MainActor () async -> Void] = []
+    var count: Int { actions.count }
+    func add(_ action: @escaping @MainActor () async -> Void) { actions.append(action) }
+    func runNext() async {
+        guard !actions.isEmpty else { return }
+        await actions.removeFirst()()
+    }
+}
+
+@MainActor private func waitForFixture(_ condition: () async -> Bool) async throws {
+    for _ in 0..<1000 {
+        if await condition() { return }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    throw FixtureTimeout.elapsed
+}
+
+@MainActor private func coordinatorFixture(
+    defaults: UserDefaults, startupGate: FixtureGate? = nil, stopGate: FixtureGate,
+    checksCancellation: Bool = true, disconnects: DeferredDisconnects? = nil
+) throws -> (MirrorerViewModel, StreamCoordinator, CommandRecorder, [ADBDevice]) {
+    let recorder = CommandRecorder()
+    let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                               runner: FixtureRunner(recorder: recorder, stopGate: stopGate))
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" }, client: client)
+    model.displayMode = .main
+    var videoData = Data([0])
+    videoData.append(Data("Fixture".utf8))
+    videoData.append(Data(repeating: 0, count: 57))
+    videoData.append(contentsOf: [0x68, 0x32, 0x36, 0x34, 0, 0, 0, 100, 0, 0, 0, 200])
+    let videoPayload = videoData
+    let coordinator = StreamCoordinator(viewModel: model, serverURL: serverURL, sessionFactory: { client, serial, server in
+        let sockets = HoldingSocketFactory([
+            HoldingSocket(videoPayload, firstReadGate: startupGate, checksCancellation: checksCancellation),
+            HoldingSocket(Data([0, 0, 0, 0])),
+            HoldingSocket()
+        ])
+        return ScrcpySession(adb: ScrcpyADBAdapter(client: client, serial: serial),
+                             sockets: sockets, serverURL: server, scid: 42)
+    }, scheduleDisconnect: { action in
+        if let disconnects {
+            disconnects.add(action)
+        } else {
+            Task { await action() }
+        }
+    })
+    model.coordinator = coordinator
+    return (model, coordinator, recorder, try DeviceTrackParser.parseSnapshot("fixture device\nother device\n"))
+}
+
 private struct FixtureProcess: ADBRunningProcess {
+    var stopGate: FixtureGate? = nil
     var output: AsyncThrowingStream<Data, Error> { AsyncThrowingStream { $0.finish() } }
     func wait() async throws {}
-    func stopAndWait() async throws {}
+    func stopAndWait() async throws { await stopGate?.wait() }
 }
 
 private actor FixtureSocket: ScrcpySocket {
@@ -138,6 +268,235 @@ func sessionBridgesADBPacketsAudioAndInputWithoutADevice() async throws {
     model.updateDevices([devices[1]])
     #expect(model.selectedDeviceSerial == nil)
     #expect(!model.isEligible("other"))
+}
+
+@MainActor @Test(
+    .enabled(if: FileManager.default.fileExists(atPath: serverURL.path) && MTLCreateSystemDefaultDevice() != nil,
+             "Requires the pinned scrcpy server and a Metal device"),
+    arguments: [false, true]
+)
+func coordinatorHandlesLossOrReplacementDuringStartup(replace: Bool) async throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let startupGate = FixtureGate()
+    let stopGate = FixtureGate()
+    defer { Task { await startupGate.release(); await stopGate.release() } }
+    let (model, coordinator, recorder, devices) = try coordinatorFixture(
+        defaults: defaults, startupGate: startupGate, stopGate: stopGate
+    )
+    model.updateDevices(devices)
+    model.enrollDevice("fixture")
+    try await waitForFixture { model.isEligible("fixture") }
+    coordinator.requestStart()
+    try await waitForFixture { await startupGate.started }
+
+    let forgetTask: Task<Void, Never>?
+    if replace {
+        forgetTask = Task { await model.forgetDevice() }
+    } else {
+        forgetTask = nil
+        model.updateDevices([devices[1]])
+    }
+    try await waitForFixture { model.isStopping }
+    await startupGate.release()
+    try await waitForFixture { await stopGate.started }
+    model.updateDevices(devices)
+    if replace {
+        #expect(model.selectedDeviceSerial == nil)
+    } else {
+        try await waitForFixture { model.isEligible("fixture") }
+    }
+    await stopGate.release()
+    await forgetTask?.value
+    try await waitForFixture { !coordinator.hasSession && !model.isStopping }
+    #expect(await stopGate.count == 1)
+    let commands = await recorder.commands
+    #expect(commands.filter { $0.contains("--remove") }.count == 1)
+    #expect(commands.filter { $0.contains("-s") }.allSatisfy { $0.contains("fixture") && !$0.contains("other") })
+    if replace {
+        #expect(!model.hasEnrollment)
+        #expect(model.selectedDeviceSerial == nil)
+        model.enrollDevice("other")
+        try await waitForFixture { model.isEligible("other") }
+    } else {
+        #expect(model.status == .connectedIdle)
+        #expect(model.isEligible("fixture"))
+    }
+}
+
+@MainActor @Test(
+    .enabled(if: FileManager.default.fileExists(atPath: serverURL.path) && MTLCreateSystemDefaultDevice() != nil,
+             "Requires the pinned scrcpy server and a Metal device"),
+    arguments: [false, true]
+)
+func coordinatorHandlesLossOrReplacementDuringStreaming(replace: Bool) async throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let stopGate = FixtureGate()
+    defer { Task { await stopGate.release() } }
+    let (model, coordinator, recorder, devices) = try coordinatorFixture(defaults: defaults, stopGate: stopGate)
+    model.updateDevices(devices)
+    model.enrollDevice("fixture")
+    try await waitForFixture { model.isEligible("fixture") }
+    coordinator.requestStart()
+    try await waitForFixture { model.hasActiveStream }
+
+    let forgetTask: Task<Void, Never>?
+    if replace {
+        forgetTask = Task { await model.forgetDevice() }
+    } else {
+        forgetTask = nil
+        model.updateDevices([devices[1]])
+    }
+    try await waitForFixture { await stopGate.started }
+    model.updateDevices(devices)
+    if replace {
+        #expect(model.selectedDeviceSerial == nil)
+    } else {
+        try await waitForFixture { model.isEligible("fixture") }
+    }
+    await stopGate.release()
+    await forgetTask?.value
+    try await waitForFixture { !coordinator.hasSession && !model.isStopping }
+    #expect(await stopGate.count == 1)
+    let commands = await recorder.commands
+    #expect(commands.filter { $0.contains("--remove") }.count == 1)
+    #expect(commands.filter { $0.contains("-s") }.allSatisfy { $0.contains("fixture") && !$0.contains("other") })
+    if replace {
+        #expect(!model.hasEnrollment)
+        model.enrollDevice("other")
+        try await waitForFixture { model.isEligible("other") }
+    } else {
+        #expect(model.status == .connectedIdle)
+        #expect(model.isEligible("fixture"))
+    }
+}
+
+@MainActor @Test(.enabled(
+    if: FileManager.default.fileExists(atPath: serverURL.path) && MTLCreateSystemDefaultDevice() != nil,
+    "Requires the pinned scrcpy server and a Metal device"
+))
+func coordinatorCleansUpAfterCancelledHandshakeCompletes() async throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let startupGate = FixtureGate()
+    let stopGate = FixtureGate()
+    defer { Task { await startupGate.release(); await stopGate.release() } }
+    let (model, coordinator, recorder, devices) = try coordinatorFixture(
+        defaults: defaults, startupGate: startupGate, stopGate: stopGate, checksCancellation: false
+    )
+    model.updateDevices(devices)
+    model.enrollDevice("fixture")
+    try await waitForFixture { model.isEligible("fixture") }
+    coordinator.requestStart()
+    try await waitForFixture { await startupGate.started }
+    model.updateDevices([devices[1]])
+    try await waitForFixture { model.isStopping }
+    await startupGate.release()
+    try await waitForFixture { await stopGate.started }
+    await stopGate.release()
+    try await waitForFixture { !coordinator.hasSession && !model.isStopping }
+    #expect(await stopGate.count == 1)
+    let commands = await recorder.commands
+    #expect(commands.filter { $0.contains("--remove") }.count == 1)
+    #expect(!model.isEligible("other"))
+}
+
+@MainActor @Test(.enabled(
+    if: FileManager.default.fileExists(atPath: serverURL.path) && MTLCreateSystemDefaultDevice() != nil,
+    "Requires the pinned scrcpy server and a Metal device"
+))
+func staleDisconnectCannotStopNewSession() async throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let stopGate = FixtureGate()
+    defer { Task { await stopGate.release() } }
+    let disconnects = DeferredDisconnects()
+    let (model, coordinator, _, devices) = try coordinatorFixture(
+        defaults: defaults, stopGate: stopGate, disconnects: disconnects
+    )
+    model.updateDevices(devices)
+    model.enrollDevice("fixture")
+    try await waitForFixture { model.isEligible("fixture") }
+    coordinator.requestStart()
+    model.updateDevices([devices[1]])
+    #expect(disconnects.count == 1)
+    try await waitForFixture { !coordinator.hasSession }
+    model.updateDevices(devices)
+    try await waitForFixture { model.isEligible("fixture") }
+    coordinator.requestStart()
+    try await waitForFixture { model.hasActiveStream }
+    let stale = Task { await disconnects.runNext() }
+    try await waitForFixture { disconnects.count == 0 }
+    #expect(model.hasActiveStream && !model.isStopping)
+    await stopGate.release()
+    await stale.value
+    #expect(model.hasActiveStream)
+    await coordinator.stop(reason: .user)
+    #expect(await stopGate.count == 1)
+}
+
+@MainActor @Test(.enabled(
+    if: FileManager.default.fileExists(atPath: serverURL.path) && MTLCreateSystemDefaultDevice() != nil,
+    "Requires the pinned scrcpy server and a Metal device"
+), arguments: [false, true])
+func automaticReconnectWaitsForCoordinatorTeardown(duringStartup: Bool) async throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let stopGate = FixtureGate()
+    let startupGate = FixtureGate()
+    defer { Task { await startupGate.release(); await stopGate.release() } }
+    let (model, coordinator, _, devices) = try coordinatorFixture(
+        defaults: defaults, startupGate: duringStartup ? startupGate : nil, stopGate: stopGate
+    )
+    var starts = 0
+    let automatic = AutomaticMirroringController(
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
+        isBusy: { coordinator.hasSession || model.isStopping },
+        openPanel: {}, start: { starts += 1; coordinator.requestStart() }
+    )
+    model.automaticMirroring = automatic
+    model.onDevicesChanged = { devices in
+        automatic.update(readySerials: Set(devices.filter(\.isReady).map(\.serial)))
+    }
+    let subscription = model.$selectedDeviceSerial.combineLatest(model.$status)
+        .receive(on: DispatchQueue.main)
+        .sink { _, _ in automatic.reevaluate() }
+
+    model.updateDevices([])
+    model.updateDevices([devices[0]])
+    model.enrollDevice("fixture")
+    if duringStartup {
+        try await waitForFixture { await startupGate.started }
+    } else {
+        try await waitForFixture { model.hasActiveStream }
+    }
+    #expect(starts == 1)
+    model.updateDevices([])
+    if duringStartup {
+        try await waitForFixture { model.isStopping }
+        await startupGate.release()
+    }
+    try await waitForFixture { await stopGate.started }
+    model.updateDevices([devices[0]])
+    try await waitForFixture { model.isEligible("fixture") }
+    #expect(starts == 1)
+    await stopGate.release()
+    try await waitForFixture { starts == 2 && model.hasActiveStream }
+    #expect(await stopGate.count == 1)
+    automatic.pause()
+    await coordinator.stop(reason: .user)
+    withExtendedLifetime(subscription) {}
+    #expect(!coordinator.hasSession)
 }
 
 @MainActor @Test func profileFrameRateIsCappedAtDisplayRefresh() throws {
