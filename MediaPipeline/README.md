@@ -20,7 +20,11 @@ attachments after handing it to another executor.
 
 `@MainActor MetalVideoRenderer(untaggedColorMatrix:onError:)` exposes `view:
 MTKView` for the mirror window. Call `submit(_:)` for each decoded frame and
-surface thrown/callback errors. There is no refresh timer or display link.
+surface thrown/callback errors. Submission only marks the view as needing display;
+AppKit coalesces updates and draws the latest frame on its next display pass.
+Superseded frames are dropped, not queued. There is no refresh timer or display link.
+Drawing can still wait for a drawable on the main actor during that display pass;
+submission does not synchronously call `draw()` or wait for one.
 Keep the main-actor handoff bounded (latest frame wins) rather than accumulating
 one task per frame during UI stalls. Hide the view before `clear()` on disconnect.
 The host owns foreground/background presentation and window restoration.
@@ -83,10 +87,17 @@ path binds Y/CbCr planes through `CVMetalTextureCache` without a CPU pixel copy.
 Surface/texture wrappers stay alive through GPU command completion.
 
 Audio converts to planar float32 for `AVAudioEngine`/`AVAudioPlayerNode`.
-Startup/rebuffering targets 30 ms, adapting up to 60 ms from inter-arrival jitter.
-If scheduled audio would exceed 100 ms, queued stale audio is flushed, the
-newest packet is retained (trimmed to target if necessary), and a trim event is
-reported. Playback completion callbacks maintain the queue estimate.
+Startup/rebuffering targets 30 ms, adapting up to 200 ms from inter-arrival jitter.
+If scheduled plus incoming audio would exceed the target plus the greater of
+100 ms or the target, only the incoming decoded packet is dropped and a trim
+event reports its sample count. Scheduled audio is not flushed and the player
+is not stopped by trimming. The threshold ranges from 130 ms to **400 ms**,
+not 200 ms; a lower adaptive target does not retroactively shrink queued audio.
+Playback completion callbacks maintain the queue estimate.
+Individual packets larger than the current queue limit throw rather than being
+silently dropped forever at startup. Split raw PCM into small packets (e.g.
+20 ms / 3,840 bytes); the standalone PCM decoder's one-second input bound is not
+a recommended playback packet duration.
 This bounds **local queued audio**, not measured Wi-Fi latency: there is no
 cross-device clock synchronization or claim to detect one-way network delay.
 Output-device latency is additional; mute retains scheduling and clock progress.
@@ -105,9 +116,11 @@ so no standalone `metal` build-tool installation is needed.
 
 Tests cover malformed/mixed Annex-B start codes, parameter-set extraction,
 native H.264/HEVC hardware encode/decode into NV12 IOSurfaces, mid-stream size
-changes, shader compilation, actual NV12 Metal drawing with no subsequent idle redraw,
-explicit color/HDR
-errors, S16LE sample conversion, native Opus decoding/pre-skip and jitter limits.
+changes, shader compilation, coalesced submission, actual NV12 Metal drawing
+with no subsequent idle redraw, clearing a pending frame, explicit color/HDR
+errors, S16LE sample conversion, native Opus decoding/pre-skip, jitter limits,
+and synthetic 100/200 ms burst-arrival behavior. The burst simulation models
+queue consumption, not the actual audio device or main-actor callback scheduling.
 Hardware round-trips explicitly skip when the host lacks the necessary fixture
 encoder/decoder; inspect the test report for skips.
 
@@ -118,6 +131,6 @@ creation/decoding remains authoritative and reports failures.
 
 No Android device, speaker/output-route playback, end-to-end A/V synchronization,
 Wi-Fi impairment test, 120 fps throughput, capture latency, GPU utilization, or
-power measurement is included. Paused/manual MTKView rendering avoids timer-driven
+power measurement is included. Paused/on-demand MTKView rendering avoids timer-driven
 idle redraws; it does not establish "0% GPU" for the entire application or device.
-120 Hz output is permitted by callback-driven drawing, not promised or measured.
+120 Hz output depends on AppKit/display scheduling and is not promised or measured.

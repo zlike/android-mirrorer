@@ -66,9 +66,9 @@ public final class AudioPlaybackEngine {
         lastPTS = presentationTimeMicroseconds
         guard decoded.frameLength > 0 else { return } // Opus pre-skip can consume an initial packet.
         let buffer = decoded
+        try policy.validatePacket(frameCount: Int(buffer.frameLength))
         if policy.shouldTrim(queuedFrames: queuedFrames, incomingFrames: Int(buffer.frameLength)) {
-            // Drop only the incoming packet: flushing the queue and stopping the player turned
-            // every Wi-Fi arrival burst into an audible gap.
+            // Preserve scheduled audio: stopping the player on a burst creates an audible gap.
             onEvent(.trimmed(frameCount: Int(buffer.frameLength)))
             return
         }
@@ -104,10 +104,16 @@ struct AudioJitterPolicy {
     private var lastPTS: Int64?
     private var lastArrival: TimeInterval?
     private var jitter: TimeInterval = 0
-    // Wi-Fi power saving commonly delivers packets in ~100-200 ms bursts; the target must cover
-    // a burst or every burst ends in an underrun or trim.
+    // Let the target adapt to bursty arrivals instead of repeatedly flushing scheduled audio.
     var targetDuration: TimeInterval { 0.030 + min(0.170, jitter * 4) }
     var targetFrames: Int { Int((targetDuration * 48_000).rounded(.up)) }
+    var maximumQueuedFrames: Int { targetFrames + max(4800, targetFrames) }
+
+    func validatePacket(frameCount: Int) throws {
+        guard frameCount <= maximumQueuedFrames else {
+            throw MediaPipelineError.invalidData("audio packet exceeds the current playback queue limit; split raw PCM into smaller packets")
+        }
+    }
 
     mutating func observe(ptsMicroseconds: Int64, arrival: TimeInterval) {
         if let lastPTS, let lastArrival {
@@ -119,10 +125,8 @@ struct AudioJitterPolicy {
         lastArrival = arrival
     }
 
-    /// Bounds latency growth (clock drift): the local queue stays below target + max(100 ms,
-    /// target), i.e. at most 400 ms at the 200 ms target cap, plus output-device latency.
-    /// A packet is never dropped into an empty queue, so oversized packets cannot stall playback.
+    /// Bounds local queue growth at the target plus at least 100 ms of headroom.
     func shouldTrim(queuedFrames: Int, incomingFrames: Int) -> Bool {
-        queuedFrames > 0 && queuedFrames + incomingFrames > targetFrames + max(4800, targetFrames)
+        queuedFrames + incomingFrames > maximumQueuedFrames
     }
 }

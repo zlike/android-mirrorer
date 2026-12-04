@@ -91,6 +91,11 @@ final class VideoTests: XCTestCase {
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(renderer.submittedFrameCount, 2)
         XCTAssertEqual(renderer.renderedFrameCount, 1)
+        try renderer.submit(DecodedVideoFrame(pixelBuffer: buffer, presentationTime: CMTime(value: 2, timescale: 60)))
+        renderer.clear()
+        renderer.view.draw()
+        XCTAssertEqual(renderer.submittedFrameCount, 3)
+        XCTAssertEqual(renderer.renderedFrameCount, 1)
     }
 
     private func roundTrip(codec: VideoCodec) throws {
