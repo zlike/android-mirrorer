@@ -25,6 +25,43 @@ public struct ADBClient: Sendable {
     }
 
     @discardableResult
+    public func pair(service: WirelessService, code: String) async throws -> String {
+        guard service.kind == .pairing else {
+            throw ADBError.invalidInput("Select a pairing service, not a connection service.")
+        }
+        // NWBrowser and ADB do not share discovery caches. Resolve in ADB's cache
+        // once before pairing instead of treating a browser event as ADB readiness.
+        let services = try await execute(["mdns", "services"])
+        let address = try Self.pairingAddress(for: service, in: services)
+        return try await pair(address: address, code: code)
+    }
+
+    static func pairingAddress(for service: WirelessService, in output: String) throws -> String {
+        var addresses = Set<String>()
+        for line in output.split(separator: "\n") {
+            let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard fields.count == 3, fields[0] == service.name,
+                  fields[1] == WirelessServiceKind.pairing.rawValue else { continue }
+            let parts = fields[2].split(separator: ":", omittingEmptySubsequences: false)
+            let octets = parts.first?.split(separator: ".", omittingEmptySubsequences: false) ?? []
+            guard parts.count == 2, octets.count == 4,
+                  octets.allSatisfy({ UInt8($0) != nil }),
+                  octets.contains(where: { UInt8($0) != 0 }),
+                  let port = UInt16(parts[1]), port > 0 else {
+                throw ADBError.invalidInput("ADB has no usable IPv4 pairing endpoint for this service.")
+            }
+            addresses.insert(fields[2])
+        }
+        guard !addresses.isEmpty else {
+            throw ADBError.invalidInput("The pairing service is visible to macOS but is not resolved in ADB's mDNS cache. Keep the phone's pairing dialog open and retry explicitly after discovery is ready.")
+        }
+        guard addresses.count == 1, let address = addresses.first else {
+            throw ADBError.invalidInput("ADB resolved more than one endpoint for this pairing service. Restart the pairing dialog before retrying.")
+        }
+        return address
+    }
+
+    @discardableResult
     public func pair(address: String, code: String) async throws -> String {
         try Self.validate(address, label: "pairing address")
         try Self.validate(code, label: "pairing code")

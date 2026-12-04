@@ -28,7 +28,13 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   address, not its connection port. For QR pairing, render `QRPairing.generate().payload`
   locally, retain the credentials only for that pairing session, wait for a pairing
   service for which `qr.matches(service)` is true, then call
-  `client.pair(address: service.adbAddress, code: qr.password)`. QR scanning makes
+  `client.pair(service: service, code: qr.password)`. This performs one user-action
+  `adb mdns services` query, privately matches the QR instance and pairing type,
+  validates a unique usable IPv4:port, and passes that explicit endpoint to ADB.
+  macOS browsing does not establish that ADB's independent cache is ready.
+  Cache absence, unusable IPv4 or ambiguous endpoints fail explicitly without
+  starting a pairing attempt or automatic retries. Never log the raw listing.
+  QR scanning makes
   the **phone** advertise this service; the Mac must not advertise it.
 - Use `client.connect(address:)` with a **connect** service's `adbAddress` or the
   phone's explicit connection IP:port. Service-name resolution is delegated to
@@ -74,6 +80,8 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
 
 Tracking is a single `adb track-devices -l` process; discovery is two NWBrowsers.
 There are no repeating timers and no `adb devices`/`adb mdns services` polling.
+QR pairing does a single `adb mdns services` preflight per explicit pairing action,
+not a repeated or background discovery query.
 Approved reconnects attempt immediately, then after 1, 2, 5 and 15 seconds;
 exhaustion waits for that service to change/disappear and reappear or explicit
 approval changes. Unrelated or identical snapshots do not restart retries.
