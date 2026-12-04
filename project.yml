@@ -14,6 +14,8 @@ targets:
     platform: macOS
     sources:
       - Sources/AndroidMirrorerApp
+      - path: ScrcpyCore/Resources/scrcpy-server.jar
+        buildPhase: resources
     dependencies:
       - package: InputMapper
       - package: ScrcpyCore
