@@ -160,3 +160,42 @@ import Testing
     controller.reevaluate()
     #expect(starts == 2)
 }
+
+@MainActor @Test func verifiedReconnectWaitsForPriorSessionCleanup() async throws {
+    let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" })
+    var busy = false
+    var starts = 0
+    let controller = AutomaticMirroringController(
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
+        isBusy: { busy }, openPanel: {}, start: { starts += 1; busy = true }
+    )
+    model.onDevicesChanged = { devices in
+        controller.update(readySerials: Set(devices.filter(\.isReady).map(\.serial)))
+    }
+    let phone = try DeviceTrackParser.parseSnapshot("phone device\n")
+    model.updateDevices([])
+    model.updateDevices(phone)
+    model.enrollDevice("phone")
+    for _ in 0..<100 { await Task.yield() }
+    controller.reevaluate()
+    #expect(starts == 1)
+
+    model.updateDevices([])
+    model.updateDevices(phone)
+    for _ in 0..<100 { await Task.yield() }
+    #expect(model.isEligible("phone"))
+    controller.reevaluate()
+    #expect(starts == 1)
+    busy = false
+    controller.reevaluate()
+    #expect(starts == 2)
+    controller.reevaluate()
+    #expect(starts == 2)
+}
