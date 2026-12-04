@@ -3,8 +3,12 @@ import Foundation
 public struct ADBClient: Sendable {
     public let executable: URL
     private let runner: any ADBCommandRunning
+    private let endpointResolver: any PairingEndpointResolving
+    /// Bounds native DNS-SD resolution when ADB's cache lacks the pairing service.
+    public static let nativeResolutionTimeout: TimeInterval = 5
 
-    public init(executable: URL? = nil, runner: any ADBCommandRunning = ADBProcessRunner()) throws {
+    public init(executable: URL? = nil, runner: any ADBCommandRunning = ADBProcessRunner(),
+                endpointResolver: any PairingEndpointResolving = DNSSDPairingResolver()) throws {
         if let executable {
             guard FileManager.default.isExecutableFile(atPath: executable.path) else {
                 throw ADBError.executableNotFound
@@ -22,6 +26,7 @@ public struct ADBClient: Sendable {
             self.executable = URL(fileURLWithPath: path)
         }
         self.runner = runner
+        self.endpointResolver = endpointResolver
     }
 
     @discardableResult
@@ -29,36 +34,46 @@ public struct ADBClient: Sendable {
         guard service.kind == .pairing else {
             throw ADBError.invalidInput("Select a pairing service, not a connection service.")
         }
-        // NWBrowser and ADB do not share discovery caches. Resolve in ADB's cache
-        // once before pairing instead of treating a browser event as ADB readiness.
+        // NWBrowser and ADB do not share discovery caches. ADB's cache is checked once;
+        // only when it has no entry is the same instance resolved through mDNSResponder.
+        // Neither lookup connects to the phone, so exactly one handshake follows.
         let services = try await execute(["mdns", "services"])
-        let address = try Self.pairingAddress(for: service, in: services)
+        let address: String
+        if let cached = try Self.pairingAddress(for: service, in: services) {
+            address = cached
+        } else {
+            address = try await endpointResolver.resolveIPv4Endpoint(
+                for: service, timeout: Self.nativeResolutionTimeout)
+            try Self.validateIPv4Endpoint(address)
+        }
         return try await pair(address: address, code: code)
     }
 
-    static func pairingAddress(for service: WirelessService, in output: String) throws -> String {
+    /// Returns nil when ADB's cache has no entry for the service.
+    static func pairingAddress(for service: WirelessService, in output: String) throws -> String? {
         var addresses = Set<String>()
         for line in output.split(separator: "\n") {
             let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
             guard fields.count == 3, fields[0] == service.name,
                   fields[1] == WirelessServiceKind.pairing.rawValue else { continue }
-            let parts = fields[2].split(separator: ":", omittingEmptySubsequences: false)
-            let octets = parts.first?.split(separator: ".", omittingEmptySubsequences: false) ?? []
-            guard parts.count == 2, octets.count == 4,
-                  octets.allSatisfy({ UInt8($0) != nil }),
-                  octets.contains(where: { UInt8($0) != 0 }),
-                  let port = UInt16(parts[1]), port > 0 else {
-                throw ADBError.invalidInput("ADB has no usable IPv4 pairing endpoint for this service.")
-            }
+            guard isUsableIPv4Endpoint(fields[2]) else { throw PairingEndpointError.unusableADBEndpoint }
             addresses.insert(fields[2])
         }
-        guard !addresses.isEmpty else {
-            throw ADBError.invalidInput("The pairing service is visible to macOS but is not resolved in ADB's mDNS cache. Keep the phone's pairing dialog open and retry explicitly after discovery is ready.")
-        }
-        guard addresses.count == 1, let address = addresses.first else {
-            throw ADBError.invalidInput("ADB resolved more than one endpoint for this pairing service. Restart the pairing dialog before retrying.")
-        }
-        return address
+        guard addresses.count <= 1 else { throw PairingEndpointError.ambiguousADBEndpoint }
+        return addresses.first
+    }
+
+    static func isUsableIPv4Endpoint(_ endpoint: String) -> Bool {
+        let parts = endpoint.split(separator: ":", omittingEmptySubsequences: false)
+        let octets = parts.first?.split(separator: ".", omittingEmptySubsequences: false) ?? []
+        return parts.count == 2 && octets.count == 4
+            && octets.allSatisfy({ UInt8($0) != nil })
+            && octets.contains(where: { UInt8($0) != 0 })
+            && (UInt16(parts[1]) ?? 0) > 0
+    }
+
+    private static func validateIPv4Endpoint(_ endpoint: String) throws {
+        guard isUsableIPv4Endpoint(endpoint) else { throw PairingEndpointError.nativeNoIPv4Address }
     }
 
     @discardableResult
