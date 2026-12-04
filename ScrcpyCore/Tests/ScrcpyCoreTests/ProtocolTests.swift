@@ -66,6 +66,9 @@ final class ProtocolTests: XCTestCase {
                        Data([3, 255,255,255,255, 0,0,0,2, 3,132,7,158, 128,0,127,255, 0,0,0,0]))
         XCTAssertEqual(ControlProtocol.backOrScreenOn(action: 1), Data([4,1]))
         XCTAssertEqual(ControlProtocol.setDisplayPower(on: false), Data([10,0]))
+        XCTAssertEqual(try ControlProtocol.startApp("?Maps"), Data([16, 5]) + Data("?Maps".utf8))
+        XCTAssertThrowsError(try ControlProtocol.startApp(""))
+        XCTAssertThrowsError(try ControlProtocol.startApp(String(repeating: "a", count: 256)))
         XCTAssertEqual(try ControlProtocol.uhidCreate(id: 1, vendorID: 2, productID: 3, name: "K", descriptor: Data([9,8])),
                        Data([12,0,1,0,2,0,3,1,75,0,2,9,8]))
         XCTAssertEqual(try ControlProtocol.uhidInput(id: 1, report: Data([42])), Data([13,0,1,0,1,42]))

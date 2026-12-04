@@ -53,6 +53,7 @@ final class DiagnosticLog {
         case sessionDisconnected = "session.disconnected"
         case sessionFailed = "session.failed"
         case videoReady = "session.video.ready"
+        case appLaunchRequested = "session.app_launch.requested"
         case audioReady = "session.audio.ready"
         case audioUnavailable = "session.audio.unavailable"
         init(stage: QRPairingStage) {

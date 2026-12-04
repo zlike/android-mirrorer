@@ -60,9 +60,16 @@ timestamps, fixed event/error categories and operation durations, never raw ADB
 output, QR contents, pairing codes, service names, addresses, identifiers or
 screen content. If logging fails, the panel and pairing sheet display a warning.
 
-The default is a virtual display with `stay_awake=false`. Some devices have no
-launcher on that display, so it may appear blank. Main display mirroring can be
-selected before starting. The server may wake the physical display on startup;
+The default is a virtual display with `stay_awake=false`. Most phone launchers
+do not draw on secondary displays, so a virtual display stays empty unless an
+app is opened there. Enter an app name or package under **App to open** in the
+panel or Settings. After the first video frame, the app sends scrcpy's
+`start_app` request. The server resolves a name only if exactly one installed
+app matches, and only for the personal profile. Failures are reported only in
+the device-side server log. Android status/navigation bars on the virtual
+display are off by default and can be enabled in Settings. The display mode
+cannot change during a stream; stop it, choose **Main** to mirror the phone
+screen, then start again. The server may wake the physical display on startup;
 the screen-off control also affects the physical display, even in virtual mode.
 Try compatibility mode (H.264/raw audio) in Settings if the device or Mac
 cannot support the default codecs. SDK keyboard input has limited IME support;

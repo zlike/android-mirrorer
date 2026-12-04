@@ -6,6 +6,8 @@ struct PreferencesView: View {
     @AppStorage("adbPathOverride") private var adbPath = ""
     @AppStorage("compatibilityMode") private var compatibilityMode = false
     @AppStorage("physicalKeyboard") private var physicalKeyboard = false
+    @AppStorage(VirtualDisplayApp.appKey) private var virtualDisplayApp = ""
+    @AppStorage(VirtualDisplayApp.systemBarsKey) private var virtualDisplaySystemBars = false
 
     var body: some View {
         Form {
@@ -14,6 +16,8 @@ struct PreferencesView: View {
                     Text(mode.rawValue).tag(mode.rawValue)
                 }
             }
+            TextField("Virtual display app", text: $virtualDisplayApp, prompt: Text("App name or package"))
+            Toggle("Show Android status and navigation bars on virtual display", isOn: $virtualDisplaySystemBars)
             TextField("ADB executable path", text: $adbPath, prompt: Text("Detect automatically"))
             Toggle("Compatibility mode (H.264 and raw audio)", isOn: $compatibilityMode)
             Toggle("Use physical keyboard (UHID)", isOn: $physicalKeyboard)

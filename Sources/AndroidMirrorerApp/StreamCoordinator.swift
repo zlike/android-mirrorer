@@ -23,6 +23,7 @@ final class StreamCoordinator {
     private var controls: AsyncStream<Data>.Continuation?
     private var controlFailure: String?
     private var physicalKeyboard = false
+    private var pendingStartApp: String?
     private var keyboard = AppKitHIDKeyboard()
     private var activeGeneration = UUID()
 
@@ -62,6 +63,9 @@ final class StreamCoordinator {
             var configuration = ScrcpyConfiguration()
             configuration.display = model.displayMode == .virtual
                 ? .virtual(width: 900, height: 1950, dpi: 360) : .main
+            configuration.virtualDisplaySystemDecorations = UserDefaults.standard.bool(forKey: VirtualDisplayApp.systemBarsKey)
+            pendingStartApp = model.displayMode == .virtual
+                ? VirtualDisplayApp.controlName(UserDefaults.standard.string(forKey: VirtualDisplayApp.appKey)) : nil
             if UserDefaults.standard.bool(forKey: "compatibilityMode") {
                 configuration.profile = try ScrcpyProfile(
                     videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw
@@ -116,6 +120,7 @@ final class StreamCoordinator {
             await startupTask.value
             self.startupTask = nil
         }
+        pendingStartApp = nil
         if model.isScreenOff { send([.displayPower(on: true)]) }
         if physicalKeyboard {
             send([keyboard.releaseAll(), HIDKeyboard.destroy])
@@ -201,6 +206,20 @@ final class StreamCoordinator {
                 if case .terminated = result {
                     throw StreamError.controlChannelClosed
                 }
+            }
+        } catch {
+            report(error, generation: activeGeneration)
+        }
+    }
+
+    private func requestPendingStartApp() {
+        guard let name = pendingStartApp, let controls else { return }
+        pendingStartApp = nil
+        do {
+            switch controls.yield(try ControlProtocol.startApp(name)) {
+            case .dropped: throw StreamError.controlQueueFull
+            case .terminated: throw StreamError.controlChannelClosed
+            default: viewModel?.record(.appLaunchRequested)
             }
         } catch {
             report(error, generation: activeGeneration)
@@ -304,6 +323,8 @@ final class StreamCoordinator {
                 )
                 self.decoder = decoder
                 self.viewModel?.record(.videoReady)
+                // The server only knows the virtual display id once capture runs.
+                self.requestPendingStartApp()
                 while !Task.isCancelled {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }

@@ -1,9 +1,15 @@
 import AppKit
 import SwiftUI
 
+/// Borderless panels cannot become key by default, which blocks text fields and
+/// keyboard input while anchored. `becomesKeyOnlyIfNeeded` keeps it key only on demand.
+final class MirrorPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 @MainActor
 final class MirrorPanelController: NSObject, NSWindowDelegate {
-    private let panel: NSPanel
+    private let panel: MirrorPanel
     private let viewModel: MirrorerViewModel
     private weak var statusItem: NSStatusItem?
     var onVisibilityChanged: ((Bool, Bool) -> Void)?
@@ -16,7 +22,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
     init(viewModel: MirrorerViewModel, statusItem: NSStatusItem?) {
         self.viewModel = viewModel
         self.statusItem = statusItem
-        panel = NSPanel(
+        panel = MirrorPanel(
             contentRect: NSRect(origin: .zero, size: anchoredSize),
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,

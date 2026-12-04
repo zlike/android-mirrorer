@@ -4,6 +4,7 @@ import SwiftUI
 
 struct MirroringPanel: View {
     @ObservedObject var viewModel: MirrorerViewModel
+    @AppStorage(VirtualDisplayApp.appKey) private var virtualDisplayApp = ""
     let onPinChanged: (Bool) -> Void
     @State private var showPairing = false
 
@@ -87,19 +88,36 @@ struct MirroringPanel: View {
     }
 
     private var displayPicker: some View {
-        HStack {
-            Label("Display", systemImage: "rectangle.on.rectangle")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Picker("Display", selection: $viewModel.displayMode) {
-                ForEach(DisplayMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Display", systemImage: "rectangle.on.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("Display", selection: $viewModel.displayMode) {
+                    ForEach(DisplayMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .frame(width: 144)
+                .disabled(viewModel.hasActiveStream || viewModel.isStarting)
+                .help(viewModel.hasActiveStream ? "Stop the stream to switch displays." : "Virtual opens a separate display; Main mirrors the phone screen.")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 144)
-            .disabled(viewModel.hasActiveStream)
+            if viewModel.hasActiveStream {
+                Text("Stop the stream to switch between Virtual and Main.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else if viewModel.displayMode == .virtual {
+                TextField("App to open (name or package)", text: $virtualDisplayApp)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                    .disabled(viewModel.isStarting)
+                Text("Most launchers don't draw on a virtual display, so it stays empty without an app. Personal-profile apps only.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
