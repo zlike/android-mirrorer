@@ -319,6 +319,45 @@ import Testing
             #expect(!error.localizedDescription.contains("synthetic-secret"))
         }
     }
+
+    @Test func pairingCacheResolutionSelectsOnlyMatchingPairingInstance() throws {
+        let service = WirelessService(name: "studio-synthetic", kind: .pairing)
+        let listing = """
+        List of discovered mdns services
+        studio-unrelated _adb-tls-pairing._tcp 192.0.2.1:12345
+        studio-synthetic _adb-tls-connect._tcp 192.0.2.2:23456
+        studio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567
+        """
+        #expect(try ADBClient.pairingAddress(for: service, in: listing) == "192.0.2.3:34567")
+        #expect(throws: ADBError.self) {
+            try ADBClient.pairingAddress(for: service, in: "List of discovered mdns services\n")
+        }
+        for invalid in ["0.0.0.0:12345", "192.0.2.3:0", "192.0.2.999:12345", "192.0.2.3:99999"] {
+            #expect(throws: ADBError.self) {
+                try ADBClient.pairingAddress(
+                    for: service, in: "studio-synthetic _adb-tls-pairing._tcp \(invalid)")
+            }
+        }
+        #expect(throws: ADBError.self) {
+            try ADBClient.pairingAddress(for: service, in: listing + "\nstudio-synthetic _adb-tls-pairing._tcp 192.0.2.4:45678")
+        }
+    }
+
+    @Test func servicePairingPreflightsCacheAndUsesExplicitEndpoint() async throws {
+        let runner = PairingCacheRunner()
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner)
+        _ = try await client.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
+                                  code: "synthetic-only")
+        #expect(runner.commands == [["mdns", "services"], ["pair", "192.0.2.3:34567"]])
+        let unavailable = RecordingRunner(response: "List of discovered mdns services\n")
+        let unavailableClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: unavailable)
+        await #expect(throws: ADBError.self) {
+            try await unavailableClient.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
+                                             code: "synthetic-only")
+        }
+        #expect(unavailable.arguments == ["mdns", "services"])
+        #expect(unavailable.standardInput == nil)
+    }
 }
 
 private final class RecordingRunner: ADBCommandRunning, @unchecked Sendable {
@@ -355,6 +394,29 @@ private struct PairingFailureRunner: ADBCommandRunning {
     func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
             continuation.finish(throwing: ADBError.commandFailed(status: 1, message: message))
+        }
+    }
+}
+
+private final class PairingCacheRunner: ADBCommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedCommands: [[String]] = []
+    var commands: [[String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedCommands
+    }
+
+    func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
+        lock.lock()
+        storedCommands.append(command.arguments)
+        lock.unlock()
+        let response = command.arguments == ["mdns", "services"]
+            ? "List of discovered mdns services\nstudio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567\n"
+            : "Enter pairing code: Successfully paired to synthetic endpoint\n"
+        return AsyncThrowingStream { continuation in
+            continuation.yield(Data(response.utf8))
+            continuation.finish()
         }
     }
 }
