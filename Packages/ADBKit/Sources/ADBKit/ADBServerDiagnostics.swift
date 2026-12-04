@@ -79,8 +79,8 @@ public enum ADBServerDiagnostics {
 }
 
 extension ADBClient {
-    /// Runs `adb start-server`, reporting whether a server was already listening beforehand.
-    /// Use at app start, before other ADB commands, to learn the server's privacy attribution.
+    /// Runs `adb start-server`, reporting whether a server appeared to be listening beforehand.
+    /// Racy hint only: it cannot establish which process started, or is responsible for, the server.
     public func startServer() async throws -> ADBServerStartOutcome {
         let endpoint = try serverEndpointOrEnvironment()
         let running = ADBServerDiagnostics.isAcceptingConnections(endpoint)
