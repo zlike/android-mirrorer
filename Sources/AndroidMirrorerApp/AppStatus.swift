@@ -31,6 +31,11 @@ enum DisplayMode: String, CaseIterable, Identifiable {
     case virtual = "Virtual"
     case main = "Main"
 
+    static let defaultsKey = "defaultDisplayMode"
+    static func resolved(_ value: String?) -> DisplayMode {
+        value.flatMap(DisplayMode.init(rawValue:)) ?? .main
+    }
+
     var id: String { rawValue }
 }
 
@@ -101,9 +106,7 @@ final class MirrorerViewModel: ObservableObject {
         self.serverProbe = serverProbe
         self.identityOverride = identity
         self.adbClient = client
-        displayMode = DisplayMode(
-            rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
-        ) ?? .virtual
+        displayMode = DisplayMode.resolved(defaults.string(forKey: DisplayMode.defaultsKey))
         if !defaults.bool(forKey: migrationKey) {
             defaults.removeObject(forKey: approvedServicesKey)
             defaults.set(true, forKey: migrationKey)

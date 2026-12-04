@@ -499,6 +499,53 @@ func automaticReconnectWaitsForCoordinatorTeardown(duringStartup: Bool) async th
     #expect(!coordinator.hasSession)
 }
 
+@MainActor @Test func displayPreparationOnlyResolvesVirtualApps() async throws {
+    let main = try await StreamCoordinator.prepareDisplay(mode: .main, systemDecorations: false) {
+        Issue.record("Main must not resolve a virtual app")
+        return "unexpected"
+    }
+    #expect(main.startApp == nil)
+    let virtual = try await StreamCoordinator.prepareDisplay(mode: .virtual, systemDecorations: true) {
+        "com.example.app"
+    }
+    #expect(virtual.startApp == "com.example.app")
+    let failure = VirtualDisplayApp.ResolutionError.ambiguous("App", ["App One", "App Two"])
+    await #expect(throws: failure) {
+        _ = try await StreamCoordinator.prepareDisplay(mode: .virtual, systemDecorations: false) {
+            throw failure
+        }
+    }
+}
+
+@MainActor @Test(.enabled(if: FileManager.default.fileExists(atPath: serverURL.path),
+                         "Run ScrcpyCore/fetch-server.sh to exercise the integrated session"))
+func preparedDisplayReachesScrcpyServerArguments() async throws {
+    for mode in [DisplayMode.main, .virtual] {
+        let recorder = CommandRecorder()
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                   runner: FixtureRunner(recorder: recorder))
+        let video = FixtureSocket(Data([0]) + Data(repeating: 0, count: 64))
+        let sockets = FixtureSocketFactory([video, FixtureSocket(), FixtureSocket()])
+        let session = ScrcpySession(adb: ScrcpyADBAdapter(client: client, serial: "fixture"),
+                                    sockets: sockets, serverURL: serverURL, scid: 42)
+        let prepared = try await StreamCoordinator.prepareDisplay(mode: mode, systemDecorations: false) {
+            "com.example.app"
+        }
+        _ = try await session.start(configuration: prepared.configuration)
+        try await session.stop()
+        let commands = await recorder.commands
+        let launch = try #require(commands.first { $0.last?.contains("com.genymobile.scrcpy.Server") == true }?.last)
+        if mode == .main {
+            #expect(!launch.contains("new_display="))
+            #expect(prepared.startApp == nil)
+        } else {
+            #expect(launch.contains("new_display=900x1950/360"))
+            #expect(launch.contains("vd_system_decorations=false"))
+            #expect(prepared.startApp == "com.example.app")
+        }
+    }
+}
+
 @MainActor @Test func profileFrameRateIsCappedAtDisplayRefresh() throws {
     let crisp = ScrcpyProfile.wifiCrisp
     #expect(StreamCoordinator.displayLimitedProfile(crisp, screenFPS: 60).maxFPS == 60)

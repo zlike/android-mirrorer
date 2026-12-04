@@ -7,13 +7,13 @@ struct MirroringPanel: View {
     @AppStorage(VirtualDisplayApp.appKey) private var virtualDisplayApp = ""
     let onPinChanged: (Bool) -> Void
     @State private var showPairing = false
+    @State private var showAdvanced = false
     @State private var showForgetConfirmation = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider().opacity(0.55)
-            displayPicker
             preview
             navigationControls
             footer
@@ -55,6 +55,16 @@ struct MirroringPanel: View {
                     .accessibilityLabel(viewModel.diagnosticWarning)
             }
             Button {
+                showAdvanced.toggle()
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+            }
+            .accessibilityLabel("Advanced")
+            .help("Advanced display options. Current display: \(viewModel.displayMode.rawValue)")
+            .popover(isPresented: $showAdvanced) {
+                advancedOptions
+            }
+            Button {
                 viewModel.coordinator?.setMuted(!viewModel.isMuted)
             } label: {
                 Image(systemName: viewModel.isMuted ? "speaker.slash" : "speaker.wave.2")
@@ -80,37 +90,44 @@ struct MirroringPanel: View {
         .padding(.vertical, 13)
     }
 
-    private var displayPicker: some View {
+    private var advancedOptions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label(viewModel.hasActiveStream ? "Stop the stream to switch" : "Display",
-                      systemImage: "rectangle.on.rectangle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("Display", selection: $viewModel.displayMode) {
-                    ForEach(DisplayMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
+            Text("Advanced")
+                .font(.headline)
+            Text("Display: \(viewModel.displayMode.rawValue)")
+                .font(.subheadline)
+            Picker("Display", selection: $viewModel.displayMode) {
+                ForEach(DisplayMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 144)
-                .disabled(viewModel.hasActiveStream || viewModel.isStarting)
-                .help(viewModel.hasActiveStream ? "Stop the stream to switch displays." : "Virtual opens a separate display; Main mirrors the phone screen.")
             }
-            if !viewModel.hasActiveStream && viewModel.displayMode == .virtual {
+            .pickerStyle(.segmented)
+            .disabled(displayChangesDisabled)
+            Text("Main mirrors the phone screen. Virtual opens a separate display.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if displayChangesDisabled {
+                Text("Display options can be changed when the stream is stopped.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.displayMode == .virtual {
                 TextField("App to open (name or package)", text: $virtualDisplayApp)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11))
-                    .disabled(viewModel.isStarting)
+                    .disabled(displayChangesDisabled)
                 Text("Most launchers don't draw on a virtual display, so it stays empty without an app. Personal-profile apps only.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(16)
+        .frame(width: 300)
+    }
+
+    private var displayChangesDisabled: Bool {
+        viewModel.hasActiveStream || viewModel.isStarting || viewModel.isStopping
     }
 
     private var preview: some View {
