@@ -116,6 +116,20 @@ final class DiagnosticLog {
 
     private static func errorCategory(_ error: Error) -> String {
         if error is CancellationError { return "cancelled" }
+        if let error = error as? ADBPairingFailure {
+            switch error {
+            case .wrongPasswordOrConnectionDropped: return "pairing_code_or_connection"
+            case .addressRejected: return "pairing_address_rejected"
+            case .pairingClientUnavailable: return "pairing_client_unavailable"
+            case .pairingClientStartFailed: return "pairing_client_start_failed"
+            case .certificateUnavailable: return "pairing_certificate_unavailable"
+            case .unexpectedPeerResponse: return "pairing_peer_response"
+            case .unrecognizedReason: return "pairing_unrecognized_reason"
+            case .serverRejectedRequest: return "pairing_server_rejected"
+            case .serverProtocolViolation: return "pairing_server_protocol"
+            case .serverUnreachable: return "pairing_server_unreachable"
+            }
+        }
         if let error = error as? PairingEndpointError {
             switch error {
             case .unusableADBEndpoint: return "pairing_cache_unusable"

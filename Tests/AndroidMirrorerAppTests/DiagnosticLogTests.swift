@@ -36,12 +36,28 @@ private struct FailedPairRunner: ADBCommandRunning {
         try logger.record(.qrPairFailed, error: error, elapsed: 0.125)
     }
     try logger.record(.qrPairFailed, error: PairingEndpointError.nativeResolutionFailed(code: -65537))
+    let pairingFailures: [(ADBPairingFailure, String)] = [
+        (.wrongPasswordOrConnectionDropped, "pairing_code_or_connection"),
+        (.addressRejected, "pairing_address_rejected"),
+        (.pairingClientUnavailable, "pairing_client_unavailable"),
+        (.pairingClientStartFailed, "pairing_client_start_failed"),
+        (.certificateUnavailable, "pairing_certificate_unavailable"),
+        (.unexpectedPeerResponse, "pairing_peer_response"),
+        (.unrecognizedReason, "pairing_unrecognized_reason"),
+        (.serverRejectedRequest, "pairing_server_rejected"),
+        (.serverProtocolViolation, "pairing_server_protocol"),
+        (.serverUnreachable, "pairing_server_unreachable")
+    ]
+    for (failure, _) in pairingFailures { try logger.record(.qrPairFailed, error: failure) }
     let text = try String(contentsOf: url, encoding: .utf8)
     #expect(text.contains("event=pairing.qr.cache_lookup.started"))
     #expect(text.contains("event=pairing.qr.cache_endpoint.ready"))
     #expect(text.contains("event=pairing.qr.handshake.failed"))
     #expect(text.contains("event=pairing.qr.failed error=adb_protocol_fault elapsed_ms=125"))
     #expect(text.contains("event=pairing.qr.failed error=pairing_dns_failed"))
+    for (_, category) in pairingFailures {
+        #expect(text.contains("event=pairing.qr.failed error=\(category)"))
+    }
     #expect(!text.contains("secret-code"))
     #expect(!text.contains("192.0.2.1"))
     #expect(!text.contains("private-device"))
