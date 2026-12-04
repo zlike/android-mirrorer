@@ -1,5 +1,11 @@
 import Foundation
 
+public enum QRPairingStage: Equatable, Sendable {
+    case cacheLookupStarted, cacheLookupFailed, cacheEndpointReady, cacheMiss
+    case nativeResolutionStarted, nativeResolutionFailed, nativeEndpointReady
+    case handshakeStarted, handshakeFailed, paired
+}
+
 public struct ADBClient: Sendable {
     public let executable: URL
     private let runner: any ADBCommandRunning
@@ -35,23 +41,51 @@ public struct ADBClient: Sendable {
     }
 
     @discardableResult
-    public func pair(service: WirelessService, code: String) async throws -> String {
+    public func pair(
+        service: WirelessService, code: String,
+        onStage: @Sendable (QRPairingStage) async -> Void = { _ in }
+    ) async throws -> String {
         guard service.kind == .pairing else {
             throw ADBError.invalidInput("Select a pairing service, not a connection service.")
         }
         // NWBrowser and ADB do not share discovery caches. ADB's cache is checked once;
         // only when it has no entry is the same instance resolved through mDNSResponder.
         // Neither lookup connects to the phone, so exactly one handshake follows.
-        let services = try await execute(["mdns", "services"])
-        let address: String
-        if let cached = try Self.pairingAddress(for: service, in: services) {
-            address = cached
-        } else {
-            address = try await endpointResolver.resolveIPv4Endpoint(
-                for: service, timeout: Self.nativeResolutionTimeout)
-            try Self.validateIPv4Endpoint(address)
+        await onStage(.cacheLookupStarted)
+        let cached: String?
+        do {
+            let services = try await execute(["mdns", "services"])
+            cached = try Self.pairingAddress(for: service, in: services)
+        } catch {
+            await onStage(.cacheLookupFailed)
+            throw error
         }
-        return try await pair(address: address, code: code)
+        let address: String
+        if let cached {
+            address = cached
+            await onStage(.cacheEndpointReady)
+        } else {
+            await onStage(.cacheMiss)
+            await onStage(.nativeResolutionStarted)
+            do {
+                address = try await endpointResolver.resolveIPv4Endpoint(
+                    for: service, timeout: Self.nativeResolutionTimeout)
+                try Self.validateIPv4Endpoint(address)
+            } catch {
+                await onStage(.nativeResolutionFailed)
+                throw error
+            }
+            await onStage(.nativeEndpointReady)
+        }
+        await onStage(.handshakeStarted)
+        do {
+            let result = try await pair(address: address, code: code)
+            await onStage(.paired)
+            return result
+        } catch {
+            await onStage(.handshakeFailed)
+            throw error
+        }
     }
 
     /// Returns nil when ADB's cache has no entry for the service.

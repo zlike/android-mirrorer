@@ -40,6 +40,8 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   native timeout/failure code, no IPv4, or multiple IPv4 addresses. None start a
   pairing attempt, and there are no automatic retries. Error text contains no
   names, addresses or codes; never log the raw listing or resolved endpoint.
+  The optional async `onStage` callback reports cache lookup, native resolution,
+  and handshake progress using `QRPairingStage` values without endpoint details.
   Sandboxed hosts need `NSBonjourServices` to include `_adb-tls-pairing._tcp`
   and Local Network access, as for NWBrowser.
   QR scanning makes
