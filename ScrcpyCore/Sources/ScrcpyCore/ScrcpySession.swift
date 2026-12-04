@@ -134,7 +134,8 @@ public actor ScrcpySession {
             state = .running
             return ScrcpyStreams(deviceName: name, video: video, audio: PacketReader(socket: audioSocket), control: control)
         } catch {
-            let errors = await cleanup()
+            // Cleanup must outlive cancellation of the startup task.
+            let errors = await Task { await self.cleanup() }.value
             state = .idle
             if errors.isEmpty { throw error }
             throw ScrcpySessionError.startupFailed(error, cleanup: errors)

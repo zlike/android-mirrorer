@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var streamCoordinator: StreamCoordinator?
     private var statusSubscription: AnyCancellable?
     private lazy var settingsWindowController = SettingsWindowController()
+    private var automaticStartSubscription: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -21,7 +22,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem) { [weak self] in
             self?.openSettings(nil)
         }
-        panelController?.onVisibilityChanged = { [weak coordinator] visible, pinned in
+        let automatic = AutomaticMirroringController(
+            eligibleSerial: { [weak viewModel] in
+                guard let viewModel, viewModel.status == .connectedIdle,
+                      let serial = viewModel.selectedDeviceSerial, viewModel.isEligible(serial) else { return nil }
+                return serial
+            },
+            isBusy: { [weak coordinator, weak viewModel] in
+                coordinator?.hasSession != false || viewModel?.isStopping != false
+            },
+            openPanel: { [weak self] in self?.panelController?.show() },
+            start: { [weak coordinator] in coordinator?.requestStart() }
+        )
+        viewModel.automaticMirroring = automatic
+        viewModel.onDevicesChanged = { [weak automatic] devices in
+            automatic?.update(readySerials: Set(devices.filter(\.isReady).map(\.serial)))
+        }
+        viewModel.onTrackingEnded = { [weak automatic] in automatic?.resetTracking() }
+        automaticStartSubscription = viewModel.$selectedDeviceSerial.combineLatest(viewModel.$status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak automatic] _, _ in automatic?.reevaluate() }
+        panelController?.onVisibilityChanged = { [weak coordinator, weak viewModel] visible, pinned in
+            if !visible, coordinator?.hasSession == true {
+                viewModel?.pauseAutomaticMirroring()
+                if viewModel?.hasActiveStream == false, viewModel?.isStopping == false {
+                    Task { await coordinator?.stop(reason: pinned ? .windowClosed : .panelHidden) }
+                }
+            }
             coordinator?.panelVisibilityChanged(isVisible: visible, isPinned: pinned)
         }
         viewModel.startDeviceTracking()
