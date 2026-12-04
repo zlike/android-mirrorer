@@ -1,4 +1,5 @@
 import ADBKit
+import Foundation
 import Testing
 @testable import AndroidMirrorerApp
 
@@ -57,11 +58,18 @@ import Testing
     #expect(starts == 3)
 }
 
-@MainActor @Test func deviceTrackingDrivesAutomaticMirroringAfterAuthorization() throws {
-    let model = MirrorerViewModel()
+@MainActor @Test func deviceTrackingWaitsForEnrollmentAfterAuthorization() async throws {
+    let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" })
     var events: [String] = []
     let controller = AutomaticMirroringController(
-        eligibleSerial: { model.status == .connectedIdle ? model.selectedDeviceSerial : nil },
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
         isBusy: { false },
         openPanel: { events.append("panel") },
         start: { events.append("start") }
@@ -73,16 +81,27 @@ import Testing
     model.updateDevices(try DeviceTrackParser.parseSnapshot("phone unauthorized\n"))
     #expect(events.isEmpty)
     model.updateDevices(try DeviceTrackParser.parseSnapshot("phone device model:Pixel\n"))
+    #expect(events.isEmpty)
+    model.enrollDevice("phone")
+    for _ in 0..<100 { await Task.yield() }
+    controller.reevaluate()
     #expect(events == ["panel", "start"])
     model.updateDevices(try DeviceTrackParser.parseSnapshot("phone device model:Pixel\n"))
     #expect(events == ["panel", "start"])
 }
 
-@MainActor @Test func trackingRecoveryDoesNotTreatItsFirstSnapshotAsAConnection() throws {
-    let model = MirrorerViewModel()
+@MainActor @Test func trackingRecoveryDoesNotTreatItsFirstSnapshotAsAConnection() async throws {
+    let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" })
     var starts = 0
     let controller = AutomaticMirroringController(
-        eligibleSerial: { model.status == .connectedIdle ? model.selectedDeviceSerial : nil },
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
         isBusy: { false }, openPanel: {}, start: { starts += 1 }
     )
     model.onDevicesChanged = { devices in
@@ -92,9 +111,52 @@ import Testing
     let phone = try DeviceTrackParser.parseSnapshot("phone device\n")
     model.updateDevices([])
     model.updateDevices(phone)
+    model.enrollDevice("phone")
+    for _ in 0..<100 { await Task.yield() }
+    controller.reevaluate()
     #expect(starts == 1)
 
     model.clearDevicesAfterTrackingLoss()
     model.updateDevices(phone)
+    for _ in 0..<100 { await Task.yield() }
+    controller.reevaluate()
     #expect(starts == 1)
+}
+
+@MainActor @Test func unverifiedReconnectRequiresConfirmationBeforeAutomaticStart() async throws {
+    let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in
+        throw ADBError.invalidInput("unavailable")
+    })
+    var starts = 0
+    let controller = AutomaticMirroringController(
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
+        isBusy: { false }, openPanel: {}, start: { starts += 1 }
+    )
+    model.onDevicesChanged = { devices in
+        controller.update(readySerials: Set(devices.filter(\.isReady).map(\.serial)))
+    }
+    let phone = try DeviceTrackParser.parseSnapshot("phone device\n")
+    model.updateDevices([])
+    model.updateDevices(phone)
+    model.enrollDevice("phone")
+    for _ in 0..<100 { await Task.yield() }
+    controller.reevaluate()
+    #expect(starts == 0)
+    model.confirmUnverifiedDevice()
+    controller.reevaluate()
+    #expect(starts == 1)
+    model.updateDevices([])
+    model.updateDevices(phone)
+    controller.reevaluate()
+    #expect(starts == 1)
+    model.confirmUnverifiedDevice()
+    controller.reevaluate()
+    #expect(starts == 2)
 }

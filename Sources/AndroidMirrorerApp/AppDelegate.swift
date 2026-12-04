@@ -21,8 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem)
         let automatic = AutomaticMirroringController(
             eligibleSerial: { [weak viewModel] in
-                guard let viewModel, viewModel.status == .connectedIdle else { return nil }
-                return viewModel.selectedDeviceSerial
+                guard let viewModel, viewModel.status == .connectedIdle,
+                      let serial = viewModel.selectedDeviceSerial, viewModel.isEligible(serial) else { return nil }
+                return serial
             },
             isBusy: { [weak coordinator, weak viewModel] in
                 coordinator?.hasSession != false || viewModel?.isStopping != false

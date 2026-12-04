@@ -82,7 +82,7 @@ final class StreamCoordinator {
         guard let model = viewModel, !model.isStarting, !model.isStopping, session == nil,
               let client = model.adbClient,
               let serial = model.selectedDeviceSerial,
-              model.devices.contains(where: { $0.serial == serial && $0.isReady }) else { return }
+              model.isEligible(serial) else { return }
         model.isStarting = true
         defer { model.isStarting = false }
         let started = Date()
@@ -104,6 +104,9 @@ final class StreamCoordinator {
             pendingStartApp = model.displayMode == .virtual
                 ? try await resolveStartApp(client: client, serial: serial, server: server) : nil
             try Task.checkCancellation()
+            guard model.isEligible(serial) else {
+                throw CancellationError()
+            }
             if UserDefaults.standard.bool(forKey: "compatibilityMode") {
                 configuration.profile = try ScrcpyProfile(
                     videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw
@@ -114,7 +117,9 @@ final class StreamCoordinator {
             self.session = session
             let streams = try await session.start(configuration: configuration)
             try Task.checkCancellation()
-            guard activeGeneration == generation else { return }
+            guard activeGeneration == generation, model.isEligible(serial) else {
+                throw CancellationError()
+            }
             self.renderer = renderer
             model.videoView = InputCaptureView(renderer: renderer.view, coordinator: self)
             model.selectedDeviceName = streams.deviceName
@@ -234,7 +239,6 @@ final class StreamCoordinator {
         Task { [weak self] in
             guard let self else { return }
             await self.stop(reason: .disconnected)
-            self.viewModel?.status = .error("The selected ADB transport disconnected.")
         }
     }
 

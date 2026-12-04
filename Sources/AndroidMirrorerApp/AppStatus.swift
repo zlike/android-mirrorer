@@ -34,6 +34,11 @@ enum DisplayMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct DeviceEnrollment: Codable, Equatable {
+    let selector: String
+    let hardwareSerial: String?
+}
+
 @MainActor
 final class MirrorerViewModel: ObservableObject {
     @Published var status: AppStatus = .disconnected
@@ -44,6 +49,11 @@ final class MirrorerViewModel: ObservableObject {
     @Published var selectedDeviceName: String?
     @Published var devices: [ADBDevice] = []
     @Published var selectedDeviceSerial: String?
+    @Published private(set) var hasEnrollment = false
+    @Published private(set) var isIdentifyingDevice = false
+    @Published private(set) var isForgettingDevice = false
+    @Published private(set) var unverifiedCandidate: String?
+    @Published private(set) var deviceMessage = ""
     @Published var videoView: NSView?
     /// Decoded stream size in pixels; follows device rotation.
     @Published var videoPixelSize: CGSize?
@@ -70,17 +80,41 @@ final class MirrorerViewModel: ObservableObject {
     private let defaults: UserDefaults
     private let diagnosticLog: DiagnosticLog
     private let approvedServicesKey = "approvedWirelessServiceIDs"
+    private let enrollmentKey = "singleDeviceEnrollmentV1"
+    private let migrationKey = "singleDeviceMigrationV1"
+    private var enrollment: DeviceEnrollment?
+    private var identityTask: Task<Void, Never>?
+    private var identityGeneration = UUID()
+    private(set) var enrollmentGeneration = UUID()
+    private var identifyingDevice: ADBDevice?
+    private var unverifiedCandidateDevice: ADBDevice?
+    private let identityOverride: (@Sendable (ADBDevice) async throws -> String)?
 
     init(defaults: UserDefaults = .standard, diagnosticLog: DiagnosticLog = DiagnosticLog(),
          recoveryDelays: [Duration] = TrackingRecovery.defaultDelays,
-         serverProbe: @escaping @Sendable (UInt16) async -> Bool = { await ADBServerProbe.isRunning(port: $0) }) {
+         serverProbe: @escaping @Sendable (UInt16) async -> Bool = { await ADBServerProbe.isRunning(port: $0) },
+         identity: (@Sendable (ADBDevice) async throws -> String)? = nil) {
         self.defaults = defaults
         self.diagnosticLog = diagnosticLog
         self.recoveryDelays = recoveryDelays
         self.serverProbe = serverProbe
+        self.identityOverride = identity
         displayMode = DisplayMode(
             rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
         ) ?? .virtual
+        if !defaults.bool(forKey: migrationKey) {
+            defaults.removeObject(forKey: approvedServicesKey)
+            defaults.set(true, forKey: migrationKey)
+        }
+        if let data = defaults.data(forKey: enrollmentKey) {
+            do {
+                enrollment = try JSONDecoder().decode(DeviceEnrollment.self, from: data)
+                hasEnrollment = true
+            } catch {
+                deviceMessage = "The saved device could not be read. Forget it before enrolling again."
+                hasEnrollment = true
+            }
+        }
     }
 
     func record(_ event: DiagnosticLog.Event, error: Error? = nil, elapsed: TimeInterval? = nil,
@@ -125,6 +159,7 @@ final class MirrorerViewModel: ObservableObject {
                     if receivedSnapshot, case ADBError.trackingEnded = error {
                         self.beginTrackingRecovery()
                     } else {
+                        self.clearDevicesAfterTrackingLoss()
                         self.status = .error(error.localizedDescription)
                     }
                 }
@@ -137,6 +172,7 @@ final class MirrorerViewModel: ObservableObject {
 
     func stopDeviceTracking() {
         onTrackingEnded?()
+        invalidateIdentity()
         recoveryTask?.cancel()
         recoveryTask = nil
         trackingTask?.cancel()
@@ -177,7 +213,8 @@ final class MirrorerViewModel: ObservableObject {
     }
 
     var approvedWirelessIDs: Set<String> {
-        Set(defaults.stringArray(forKey: approvedServicesKey) ?? [])
+        guard enrollment?.hardwareSerial != nil else { return [] }
+        return Set(defaults.stringArray(forKey: approvedServicesKey) ?? [])
     }
 
     func startWirelessDiscovery() {
@@ -185,7 +222,6 @@ final class MirrorerViewModel: ObservableObject {
         record(.discoveryStarted)
         let reconnect = WirelessReconnect(client: client)
         self.reconnect = reconnect
-        let approved = approvedWirelessIDs
         reconnectEventsTask = Task { [weak self] in
             for await event in reconnect.events {
                 guard let self else { return }
@@ -206,10 +242,10 @@ final class MirrorerViewModel: ObservableObject {
             }
         }
         wirelessTask = Task { [weak self] in
-            await reconnect.setApprovedServiceIDs(approved)
+            guard let self, !Task.isCancelled else { return }
+            await reconnect.setApprovedServiceIDs(self.approvedWirelessIDs)
             do {
                 for try await event in WirelessDiscovery().events() {
-                    guard let self else { return }
                     switch event {
                     case .services(let services):
                         self.wirelessServices = services
@@ -223,7 +259,7 @@ final class MirrorerViewModel: ObservableObject {
                     }
                 }
             } catch {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled else { return }
                 self.record(.discoveryFailed, error: error)
                 self.wirelessStatus = "Wireless discovery failed: \(error.localizedDescription)"
                 self.wirelessTask = nil
@@ -236,21 +272,20 @@ final class MirrorerViewModel: ObservableObject {
         }
     }
 
-    func rememberWirelessService(_ service: WirelessService) {
-        guard service.kind == .connect else { return }
-        var ids = approvedWirelessIDs
-        ids.insert(service.id)
-        defaults.set(Array(ids).sorted(), forKey: approvedServicesKey)
-        if let reconnect {
-            Task { await reconnect.setApprovedServiceIDs(ids) }
+    func rememberWirelessService(_ service: WirelessService) async {
+        guard service.kind == .connect, let enrollment, enrollment.hardwareSerial != nil,
+              selectedDeviceSerial == enrollment.selector, service.adbAddress == enrollment.selector else {
+            wirelessStatus = "Enroll and verify this Wi-Fi transport before allowing reconnect."
+            return
         }
+        let ids: Set<String> = [service.id]
+        defaults.set(Array(ids).sorted(), forKey: approvedServicesKey)
+        await reconnect?.setApprovedServiceIDs(ids)
     }
 
-    func forgetWirelessServices() {
+    func forgetWirelessServices() async {
         defaults.removeObject(forKey: approvedServicesKey)
-        if let reconnect {
-            Task { await reconnect.setApprovedServiceIDs([]) }
-        }
+        await reconnect?.setApprovedServiceIDs([])
     }
 
     func stopWirelessDiscoveryIfUnneeded() {
@@ -277,12 +312,70 @@ final class MirrorerViewModel: ObservableObject {
         if trackingTask == nil {
             startDeviceTracking()
         } else {
-            refreshDeviceStatus()
+            updateDevices(devices)
         }
     }
 
-    func selectDevice(_ serial: String) {
-        selectedDeviceSerial = serial
+    func canConnect(to address: String) -> Bool {
+        !isForgettingDevice && (!hasEnrollment || enrollment?.selector == address)
+    }
+
+    func canCompleteConnection(to address: String, generation: UUID) -> Bool {
+        enrollmentGeneration == generation && canConnect(to: address)
+    }
+
+    func enrollDevice(_ serial: String) {
+        guard !hasEnrollment, !isIdentifyingDevice, !isForgettingDevice,
+              let device = uniqueReadyDevice(serial) else { return }
+        identify(device, enrolling: true)
+    }
+
+    func confirmUnverifiedDevice() {
+        guard let candidate = unverifiedCandidateDevice,
+              uniqueReadyDevice(candidate.serial) == candidate else {
+            unverifiedCandidate = nil
+            unverifiedCandidateDevice = nil
+            deviceMessage = "The device changed. Select it again."
+            return
+        }
+        if hasEnrollment, enrollment?.selector != candidate.serial { return }
+        if !hasEnrollment {
+            guard saveEnrollment(DeviceEnrollment(selector: candidate.serial, hardwareSerial: nil)) else { return }
+        }
+        unverifiedCandidate = nil
+        unverifiedCandidateDevice = nil
+        selectedDeviceSerial = candidate.serial
+        deviceMessage = "Device identity is unverified. Confirm again after disconnecting or restarting."
+        refreshSelectedDevice()
+    }
+
+    func cancelUnverifiedDevice() {
+        unverifiedCandidate = nil
+        unverifiedCandidateDevice = nil
+    }
+
+    func forgetDevice() async {
+        guard !isForgettingDevice else { return }
+        isForgettingDevice = true
+        defer { isForgettingDevice = false }
+        enrollmentGeneration = UUID()
+        invalidateIdentity()
+        selectedDeviceSerial = nil
+        await reconnect?.setApprovedServiceIDs([])
+        if let coordinator, coordinator.hasSession {
+            await coordinator.stop(reason: .user)
+            guard !coordinator.hasSession else {
+                deviceMessage = "Could not stop the current session. The enrolled device was not forgotten."
+                await reconnect?.setApprovedServiceIDs(approvedWirelessIDs)
+                return
+            }
+        }
+        await forgetWirelessServices()
+        defaults.removeObject(forKey: enrollmentKey)
+        enrollment = nil
+        hasEnrollment = false
+        selectedDeviceSerial = nil
+        deviceMessage = "Device forgotten in this app. ADB pairing remains on the phone and shared server."
         refreshSelectedDevice()
     }
 
@@ -293,23 +386,139 @@ final class MirrorerViewModel: ObservableObject {
 
     func requestManualStart() {
         guard let coordinator, !coordinator.hasSession, !isStarting, !isStopping,
-              adbClient != nil, let serial = selectedDeviceSerial,
-              devices.contains(where: { $0.serial == serial && $0.isReady }) else { return }
+              adbClient != nil, let serial = selectedDeviceSerial, isEligible(serial) else { return }
         automaticMirroring?.manualStart()
         automaticMirroringPaused = false
         coordinator.requestStart()
     }
 
     func updateDevices(_ devices: [ADBDevice]) {
-        if hasActiveStream, !devices.contains(where: { $0.serial == selectedDeviceSerial && $0.isReady }) {
+        let previouslySelected = selectedDeviceSerial
+        self.devices = devices
+        if let identifyingDevice, uniqueReadyDevice(identifyingDevice.serial) != identifyingDevice {
+            invalidateIdentity()
+            deviceMessage = "The device changed. Select it again."
+        }
+        if let serial = previouslySelected, uniqueReadyDevice(serial) == nil {
+            invalidateIdentity()
+            selectedDeviceSerial = nil
             coordinator?.deviceDisconnected()
         }
-        self.devices = devices
-        if !devices.contains(where: { $0.serial == selectedDeviceSerial }) {
-            selectedDeviceSerial = devices.first(where: \.isReady)?.serial ?? devices.first?.serial
+        if let candidate = unverifiedCandidateDevice, uniqueReadyDevice(candidate.serial) != candidate {
+            cancelUnverifiedDevice()
+        }
+        if let enrollment, selectedDeviceSerial == nil, !isIdentifyingDevice, !isForgettingDevice,
+           unverifiedCandidate == nil, let device = uniqueReadyDevice(enrollment.selector) {
+            if enrollment.hardwareSerial == nil {
+                unverifiedCandidateDevice = device
+                unverifiedCandidate = device.serial
+                deviceMessage = "Confirm this unverified transport before using it again."
+            } else {
+                identify(device, enrolling: false)
+            }
+        }
+        if let enrollment, devices.filter({ $0.serial == enrollment.selector }).count > 1 {
+            deviceMessage = "The enrolled transport is ambiguous. Disconnect the duplicate and retry."
+        } else if hasEnrollment, !devices.isEmpty,
+                  !devices.contains(where: { $0.serial == enrollment?.selector }) {
+            deviceMessage = "Another transport is connected. Forget the enrolled device to use it."
         }
         refreshSelectedDevice()
         onDevicesChanged?(devices)
+    }
+
+    private func uniqueReadyDevice(_ serial: String) -> ADBDevice? {
+        let matches = devices.filter { $0.serial == serial }
+        guard matches.count == 1, let device = matches.first, device.isReady else { return nil }
+        return device
+    }
+
+    private func invalidateIdentity() {
+        identityGeneration = UUID()
+        identityTask?.cancel()
+        identityTask = nil
+        identifyingDevice = nil
+        isIdentifyingDevice = false
+        cancelUnverifiedDevice()
+    }
+
+    private func identify(_ device: ADBDevice, enrolling: Bool) {
+        invalidateIdentity()
+        let generation = identityGeneration
+        identifyingDevice = device
+        isIdentifyingDevice = true
+        deviceMessage = "Checking device identity…"
+        let override = identityOverride
+        let client = adbClient
+        identityTask = Task { [weak self] in
+            do {
+                let serial: String
+                if let override {
+                    serial = try await override(device)
+                } else if let client {
+                    serial = try await client.hardwareSerial(for: device)
+                } else {
+                    throw ADBError.executableNotFound
+                }
+                guard let self, self.identityGeneration == generation, !Task.isCancelled,
+                      self.uniqueReadyDevice(device.serial) == device else { return }
+                self.isIdentifyingDevice = false
+                self.identityTask = nil
+                self.identifyingDevice = nil
+                let normalized = serial.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !normalized.isEmpty, normalized != "unknown" else {
+                    self.offerUnverified(device, enrolling: enrolling)
+                    return
+                }
+                if enrolling {
+                    guard !self.hasEnrollment,
+                          self.saveEnrollment(DeviceEnrollment(selector: device.serial, hardwareSerial: normalized)) else { return }
+                } else if self.enrollment?.hardwareSerial != normalized {
+                    await self.forgetWirelessServices()
+                    guard self.identityGeneration == generation else { return }
+                    self.deviceMessage = "The device identity does not match the saved device. Forget it to enroll another."
+                    self.status = .error(self.deviceMessage)
+                    return
+                }
+                self.selectedDeviceSerial = device.serial
+                self.deviceMessage = ""
+                self.refreshSelectedDevice()
+            } catch {
+                guard let self, self.identityGeneration == generation, !Task.isCancelled else { return }
+                self.isIdentifyingDevice = false
+                self.identityTask = nil
+                self.identifyingDevice = nil
+                guard self.uniqueReadyDevice(device.serial) == device else {
+                    self.deviceMessage = "The device changed. Select it again."
+                    return
+                }
+                self.offerUnverified(device, enrolling: enrolling)
+            }
+        }
+    }
+
+    private func offerUnverified(_ device: ADBDevice, enrolling: Bool) {
+        guard enrolling || enrollment?.hardwareSerial == nil else {
+            deviceMessage = "Could not verify the saved device. Retry or forget it to enroll another."
+            status = .error(deviceMessage)
+            return
+        }
+        unverifiedCandidateDevice = device
+        unverifiedCandidate = device.serial
+        deviceMessage = "Device identity is unavailable. Confirm this transport to use it without verification."
+    }
+
+    private func saveEnrollment(_ value: DeviceEnrollment) -> Bool {
+        do {
+            defaults.set(try JSONEncoder().encode(value), forKey: enrollmentKey)
+            enrollmentGeneration = UUID()
+            enrollment = value
+            hasEnrollment = true
+            return true
+        } catch {
+            deviceMessage = "Could not save the selected device."
+            return false
+        }
     }
 
     func refreshDeviceStatus() {
@@ -317,11 +526,23 @@ final class MirrorerViewModel: ObservableObject {
         refreshSelectedDevice()
     }
 
+    func isEligible(_ serial: String) -> Bool {
+        !isForgettingDevice && selectedDeviceSerial == serial && uniqueReadyDevice(serial) != nil
+    }
+
     private func refreshSelectedDevice() {
         guard !hasActiveStream else { return }
         guard let device = devices.first(where: { $0.serial == selectedDeviceSerial }) else {
             selectedDeviceName = nil
-            status = .disconnected
+            if let enrollment,
+               let saved = devices.first(where: { $0.serial == enrollment.selector }),
+               !saved.isReady {
+                status = saved.state == "unauthorized"
+                    ? .error("Authorize USB or Wireless Debugging on your phone.")
+                    : .error("The enrolled transport is \(saved.state).")
+            } else {
+                status = .disconnected
+            }
             return
         }
         selectedDeviceName = device.properties["model"]?.replacingOccurrences(of: "_", with: " ") ?? device.serial
