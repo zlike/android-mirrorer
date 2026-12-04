@@ -289,8 +289,8 @@ final class StreamCoordinator {
                 guard let self, self.activeGeneration == generation else { return }
                 let decoder = try VideoToolboxDecoder(
                     codec: codec,
-                    onFrame: { frames.continuation.yield($0) },
-                    onError: { errors.continuation.yield($0) }
+                    onFrame: { @Sendable frame in frames.continuation.yield(frame) },
+                    onError: { @Sendable error in errors.continuation.yield(error) }
                 )
                 self.decoder = decoder
                 while !Task.isCancelled {
