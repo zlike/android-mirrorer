@@ -7,8 +7,19 @@ let package = Package(
     products: [
         .executable(name: "AndroidMirrorerApp", targets: ["AndroidMirrorerApp"])
     ],
+    dependencies: [
+        .package(path: "InputMapper"),
+        .package(path: "ScrcpyCore")
+    ],
     targets: [
-        .executableTarget(name: "AndroidMirrorerApp"),
-        .testTarget(name: "AndroidMirrorerAppTests", dependencies: ["AndroidMirrorerApp"])
+        .executableTarget(name: "AndroidMirrorerApp", dependencies: [
+            .product(name: "InputMapper", package: "InputMapper"),
+            .product(name: "ScrcpyCore", package: "ScrcpyCore")
+        ]),
+        .testTarget(name: "AndroidMirrorerAppTests", dependencies: [
+            "AndroidMirrorerApp",
+            .product(name: "InputMapper", package: "InputMapper"),
+            .product(name: "ScrcpyCore", package: "ScrcpyCore")
+        ])
     ]
 )

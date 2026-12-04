@@ -3,12 +3,20 @@ options:
   bundleIdPrefix: dev.zlike
   deploymentTarget:
     macOS: "14.0"
+packages:
+  InputMapper:
+    path: InputMapper
+  ScrcpyCore:
+    path: ScrcpyCore
 targets:
   AndroidMirrorerApp:
     type: application
     platform: macOS
     sources:
       - Sources/AndroidMirrorerApp
+    dependencies:
+      - package: InputMapper
+      - package: ScrcpyCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.zlike.android-mirrorer
