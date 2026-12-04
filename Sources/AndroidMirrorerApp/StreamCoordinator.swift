@@ -110,13 +110,15 @@ final class StreamCoordinator {
             let renderer = try MetalVideoRenderer(untaggedColorMatrix: .bt709) { [weak self] error in
                 Task { @MainActor in self?.report(error, generation: generation) }
             }
-            var configuration = ScrcpyConfiguration()
+            let prepared = try await Self.prepareDisplay(
+                mode: model.displayMode,
+                systemDecorations: UserDefaults.standard.bool(forKey: VirtualDisplayApp.systemBarsKey)
+            ) {
+                try await self.resolveStartApp(client: client, serial: serial, server: server)
+            }
+            var configuration = prepared.configuration
             configuration.profile = Self.displayLimitedProfile(configuration.profile)
-            configuration.display = model.displayMode == .virtual
-                ? .virtual(width: 900, height: 1950, dpi: 360) : .main
-            configuration.virtualDisplaySystemDecorations = UserDefaults.standard.bool(forKey: VirtualDisplayApp.systemBarsKey)
-            pendingStartApp = model.displayMode == .virtual
-                ? try await resolveStartApp(client: client, serial: serial, server: server) : nil
+            pendingStartApp = prepared.startApp
             try Task.checkCancellation()
             guard model.isEligible(serial) else {
                 throw CancellationError()
@@ -164,6 +166,23 @@ final class StreamCoordinator {
                 model.record(.sessionStartFailed, error: error, elapsed: Date().timeIntervalSince(started))
                 model.status = .error(error.localizedDescription)
             }
+        }
+    }
+
+    static func prepareDisplay(
+        mode: DisplayMode,
+        systemDecorations: Bool,
+        resolveVirtualApp: () async throws -> String?
+    ) async throws -> (configuration: ScrcpyConfiguration, startApp: String?) {
+        var configuration = ScrcpyConfiguration()
+        configuration.virtualDisplaySystemDecorations = systemDecorations
+        switch mode {
+        case .main:
+            configuration.display = .main
+            return (configuration, nil)
+        case .virtual:
+            configuration.display = .virtual(width: 900, height: 1950, dpi: 360)
+            return (configuration, try await resolveVirtualApp())
         }
     }
 

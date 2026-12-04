@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelController: MirrorPanelController?
     private var streamCoordinator: StreamCoordinator?
     private var statusSubscription: AnyCancellable?
+    private lazy var settingsWindowController = SettingsWindowController()
     private var automaticStartSubscription: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -18,7 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let coordinator = StreamCoordinator(viewModel: viewModel)
         streamCoordinator = coordinator
         viewModel.coordinator = coordinator
-        panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem)
+        panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem) { [weak self] in
+            self?.openSettings(nil)
+        }
         let automatic = AutomaticMirroringController(
             eligibleSerial: { [weak viewModel] in
                 guard let viewModel, viewModel.status == .connectedIdle,
@@ -99,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Android Mirrorer", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Android Mirrorer", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items {
@@ -116,8 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController?.toggle()
     }
 
-    @objc private func openSettings() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    @objc func openSettings(_ sender: Any?) {
+        settingsWindowController.present()
     }
 
     @objc private func quit() {

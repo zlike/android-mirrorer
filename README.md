@@ -94,10 +94,13 @@ Video is drawn at most once per Mac display refresh; newer frames replace
 undrawn ones. The requested capture rate (`max_fps`) is capped at the main
 display's maximum refresh rate (30–120, 60 if unknown).
 
-The default is a virtual display with `stay_awake=false`. Most phone launchers
+The default is Main, which mirrors the phone screen, with `stay_awake=false`.
+Open **Advanced** in the panel header to select Virtual for the current app
+session. The default display in Settings applies the next time the app starts;
+existing saved defaults are preserved. Most phone launchers
 do not draw on secondary displays, so a virtual display stays empty unless an
 app is opened there. Enter an app name or package under **App to open** in the
-panel or Settings. scrcpy's own name search is a case-insensitive prefix match
+Advanced popover or Settings. scrcpy's own name search is a case-insensitive prefix match
 that launches nothing when several apps match (for example "YouTube" also
 matches "YouTube Music"). So before starting, the app runs the bundled server
 once in `list_apps` mode, keeps the list in memory only, and picks an exact
@@ -111,8 +114,8 @@ limits, are reported only in the device-side server log. Android status/navigati
 display are off by default and can be enabled in Settings. The panel resizes to the
 stream's aspect ratio (and again on rotation); a pinned window keeps that aspect
 while you resize it. The display mode
-cannot change during a stream; stop it, choose **Main** to mirror the phone
-screen, then start again. The server may wake the physical display on startup;
+cannot change while starting, streaming or stopping; stop the stream before
+changing it in Advanced. The server may wake the physical display on startup;
 the screen-off control also affects the physical display, even in virtual mode.
 Try compatibility mode (H.264/raw audio) in Settings if the device or Mac
 cannot support the default codecs. SDK keyboard input has limited IME support;
