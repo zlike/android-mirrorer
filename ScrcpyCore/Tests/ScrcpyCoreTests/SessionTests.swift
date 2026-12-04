@@ -2,6 +2,18 @@ import XCTest
 @testable import ScrcpyCore
 
 final class SessionTests: XCTestCase {
+    func testCustomProfileValidation() throws {
+        let profile = try ScrcpyProfile(videoBitRate: 4_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw)
+        XCTAssertEqual(profile.videoCodec, .h264)
+        XCTAssertEqual(profile.audioCodec, .raw)
+        XCTAssertEqual(ScrcpyProfile.wifiCrisp.videoCodec, .h265)
+        XCTAssertEqual(ScrcpyProfile.wifiCrisp.audioCodec, .opus)
+        XCTAssertThrowsError(try ScrcpyProfile(videoBitRate: 0, maxFPS: 60, videoCodec: .h264, audioCodec: .raw))
+        XCTAssertThrowsError(try ScrcpyProfile(videoBitRate: 1, maxFPS: 0, videoCodec: .h264, audioCodec: .raw))
+        XCTAssertThrowsError(try ScrcpyProfile(videoBitRate: 1, maxFPS: 60, videoCodec: .opus, audioCodec: .raw))
+        XCTAssertThrowsError(try ScrcpyProfile(videoBitRate: 1, maxFPS: 60, videoCodec: .h264, audioCodec: .h265))
+    }
+
     func testRetriesForwardBeforeServerIsListening() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data().write(to: url)
@@ -38,6 +50,25 @@ final class SessionTests: XCTestCase {
         try await session.stop()
         XCTAssertTrue(video.closed && audio.closed && control.closed)
         XCTAssertEqual(adb.events, ["push", "forward", "launch", "stop", "removeForward", "removeFile"])
+    }
+
+    func testCustomProfileLaunchArguments() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let adb = FakeADB()
+        let video = TestSocket(Data([0]) + Data(repeating: 0, count: 64))
+        let factory = FakeFactory([video, TestSocket(), TestSocket()])
+        let session = ScrcpySession(adb: adb, sockets: factory, serverURL: url, scid: 42,
+                                    expectedDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        var config = ScrcpyConfiguration()
+        config.profile = try ScrcpyProfile(videoBitRate: 4_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw)
+        _ = try await session.start(configuration: config)
+        XCTAssertTrue(adb.arguments.contains("video_codec=h264"))
+        XCTAssertTrue(adb.arguments.contains("audio_codec=raw"))
+        XCTAssertTrue(adb.arguments.contains("video_bit_rate=4000000"))
+        XCTAssertTrue(adb.arguments.contains("max_fps=60"))
+        try await session.stop()
     }
 
     func testStartupFailureRollsBackAndCleanupCanRetry() async throws {

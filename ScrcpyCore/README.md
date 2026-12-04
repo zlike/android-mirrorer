@@ -27,6 +27,10 @@ lifecycle, device-message reads and recovery after disconnection.
 
 The default requests a 900x1950/360 virtual display, `stay_awake=false` and
 `cleanup=true`; main display and the provided transport profiles are optional.
+To request another combination, construct `ScrcpyProfile(videoBitRate:maxFPS:
+videoCodec:audioCodec:videoCodecOptions:)` and assign it to the configuration.
+It rejects zero bit rate or frame rate and codecs from the wrong stream type.
+Changing codecs requires stopping the old session and starting a new one.
 The USB profile does not select display size automatically: set `.virtual(width:
 1080, height: 2340, dpi: 420)` explicitly. Codec and frame-rate settings are
 requests, not device capability guarantees. Android version, codec, virtual
