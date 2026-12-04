@@ -40,6 +40,8 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   native timeout/failure code, no IPv4, or multiple IPv4 addresses. None start a
   pairing attempt, and there are no automatic retries. Error text contains no
   names, addresses or codes; never log the raw listing or resolved endpoint.
+  The optional async `onStage` callback reports cache lookup, native resolution,
+  and handshake progress using `QRPairingStage` values without endpoint details.
   Sandboxed hosts need `NSBonjourServices` to include `_adb-tls-pairing._tcp`
   and Local Network access, as for NWBrowser.
   QR scanning makes
@@ -128,3 +130,23 @@ device validation; unit tests do not establish those properties.
   command syntax, `ADB_MDNS_AUTO_CONNECT`, and libusb's omission of `usb:` metadata.
 - [Apple NWBrowser](https://developer.apple.com/documentation/network/nwbrowser):
   event-driven Bonjour browsing.
+
+## Pairing-failure diagnostics
+
+`pairingClientStartFailed` means the ADB server's `network_connect` to the phone's pairing port failed
+(AOSP `client/pairing/pairing_client.cpp`). The reply carries no errno, so ADBKit offers two privacy-safe probes:
+
+- `ADBClient.startServer()` returns `.startedByThisProcess` or `.alreadyRunning` from a loopback probe before
+  `adb start-server`. This is a hint only: a concurrent client can start the server between probe and start,
+  and it does not establish which process is responsible for the server's Local Network privilege (TN3179).
+- `ADBServerDiagnostics.lastPairingConnectFailure(logURL:)` reads the server log tail
+  (`ANDROID_ADB_LOG_PATH`, else `$TMPDIR/adb.<uid>.log` in the server's environment). It returns only a
+  `PairingConnectFailure` category; endpoints and raw lines are never returned. Limits: the log is shared by
+  every ADB client, so the latest entry may come from another client or an earlier attempt and cannot be
+  attributed to a specific pairing; reading it pulls unrelated server data into the caller; it may be unreadable
+  from a sandboxed app. Treat it as a developer diagnostic, not app integration.
+
+Interpretation: `connectionRefused` → pairing dialog closed or stale port; `noRouteToHost`/`permissionDenied`
+→ possible Local Network denial of the server (unverified mapping) or a network path problem; `timedOut` needs ~10 s.
+Restarting the shared server (from the app or Terminal) is an unproven remedy that disconnects every ADB
+client and requires explicit user permission. ADBKit never restarts a shared ADB server on its own.

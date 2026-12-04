@@ -48,6 +48,9 @@ public struct ADBClient: Sendable {
         guard service.kind == .pairing else {
             throw ADBError.invalidInput("Select a pairing service, not a connection service.")
         }
+        // NWBrowser and ADB do not share discovery caches. ADB's cache is checked once;
+        // only when it has no entry is the same instance resolved through mDNSResponder.
+        // Neither lookup connects to the phone, so exactly one handshake follows.
         await onStage(.cacheLookupStarted)
         let cached: String?
         do {
@@ -68,11 +71,11 @@ public struct ADBClient: Sendable {
                 address = try await endpointResolver.resolveIPv4Endpoint(
                     for: service, timeout: Self.nativeResolutionTimeout)
                 try Self.validateIPv4Endpoint(address)
-                await onStage(.nativeEndpointReady)
             } catch {
                 await onStage(.nativeResolutionFailed)
                 throw error
             }
+            await onStage(.nativeEndpointReady)
         }
         await onStage(.handshakeStarted)
         do {
@@ -124,8 +127,8 @@ public struct ADBClient: Sendable {
         guard code.utf8.count <= 256, !code.contains(":") else {
             throw ADBError.invalidInput("Pairing code must be at most 256 bytes without colons.")
         }
-        let endpoint = try serverEndpoint ?? ADBServerEndpoint.environment()
-        _ = try await execute(["start-server"])
+        let endpoint = try serverEndpointOrEnvironment()
+        try await runStartServer()
         let response = try await ADBServerPairing.pair(endpoint: endpoint, host: address, code: code,
                                                        timeout: Self.pairingTimeout)
         guard response.hasPrefix("Successfully paired") else {
@@ -232,6 +235,12 @@ public struct ADBClient: Sendable {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    func serverEndpointOrEnvironment() throws -> ADBServerEndpoint {
+        try serverEndpoint ?? ADBServerEndpoint.environment()
+    }
+
+    func runStartServer() async throws { _ = try await execute(["start-server"]) }
 
     private func execute(_ arguments: [String], timeout: TimeInterval = 30, standardInput: Data? = nil) async throws -> String {
         var data = Data()
