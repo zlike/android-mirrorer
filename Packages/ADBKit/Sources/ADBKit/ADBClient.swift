@@ -28,8 +28,24 @@ public struct ADBClient: Sendable {
     public func pair(address: String, code: String) async throws -> String {
         try Self.validate(address, label: "pairing address")
         try Self.validate(code, label: "pairing code")
-        let output = try await execute(["pair", address, code])
-        guard output.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("Successfully paired") else {
+        guard code.utf8.count <= 256 else { throw ADBError.invalidInput("Pairing code is too long.") }
+        let response: String
+        do {
+            response = try await execute(["pair", address], standardInput: Data((code + "\n").utf8))
+        } catch ADBError.commandFailed(let status, let message) {
+            var diagnostic = message.replacingOccurrences(of: code, with: "[redacted]")
+            if diagnostic.contains("couldn't read status message") {
+                diagnostic += "\nADB did not expose the underlying pairing failure. Verify that Wireless Debugging's pairing dialog is still open and that this is a pairing instance or pairing IP:port, not a connection endpoint."
+            }
+            throw ADBError.commandFailed(status: status, message: diagnostic)
+        }
+        var output = response.replacingOccurrences(of: code, with: "[redacted]")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = "Enter pairing code:"
+        if output.hasPrefix(prompt) {
+            output = String(output.dropFirst(prompt.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard output.hasPrefix("Successfully paired") else {
             throw ADBError.commandFailed(status: 0, message: output)
         }
         return output
@@ -134,9 +150,11 @@ public struct ADBClient: Sendable {
         }
     }
 
-    private func execute(_ arguments: [String], timeout: TimeInterval = 30) async throws -> String {
+    private func execute(_ arguments: [String], timeout: TimeInterval = 30, standardInput: Data? = nil) async throws -> String {
         var data = Data()
-        for try await chunk in runner.stream(ADBCommand(executable: executable, arguments: arguments, timeout: timeout)) {
+        for try await chunk in runner.stream(ADBCommand(
+            executable: executable, arguments: arguments, timeout: timeout, standardInput: standardInput
+        )) {
             data.append(chunk)
         }
         return String(decoding: data, as: UTF8.self)
