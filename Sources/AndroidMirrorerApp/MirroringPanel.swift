@@ -1,8 +1,10 @@
+import ADBKit
 import SwiftUI
 
 struct MirroringPanel: View {
     @ObservedObject var viewModel: MirrorerViewModel
     let onPinChanged: (Bool) -> Void
+    @State private var showPairing = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,6 +18,9 @@ struct MirroringPanel: View {
         .frame(minWidth: 340, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+        .sheet(isPresented: $showPairing) {
+            PairingView(viewModel: viewModel)
+        }
     }
 
     private var header: some View {
@@ -33,6 +38,21 @@ struct MirroringPanel: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            if !viewModel.devices.isEmpty {
+                Menu {
+                    ForEach(viewModel.devices, id: \.serial) { device in
+                        Button {
+                            viewModel.selectDevice(device.serial)
+                        } label: {
+                            Text("\(device.properties["model"] ?? device.serial) (\(device.transport.rawValue), \(device.state))")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "iphone.and.arrow.forward")
+                }
+                .disabled(viewModel.hasActiveStream)
+                .help("Select an ADB transport")
+            }
             Button {
                 viewModel.isMuted.toggle()
             } label: {
@@ -120,6 +140,11 @@ struct MirroringPanel: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
+            Button("Pair…") {
+                showPairing = true
+            }
+            .font(.system(size: 11))
+            .buttonStyle(.plain)
             Button("Settings…") {
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             }
@@ -144,7 +169,7 @@ struct MirroringPanel: View {
         case .disconnected:
             "Pair a device with Wireless Debugging or connect it over USB."
         case .connectedIdle:
-            "Start mirroring from the device list when discovery is available."
+            "ADB is connected. Mirroring is not active."
         case .streaming:
             "The stream is active, but no video frame has arrived yet."
         case .error(let message):

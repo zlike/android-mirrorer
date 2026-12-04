@@ -13,12 +13,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         configureStatusItem()
         panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem)
+        viewModel.startDeviceTracking()
         statusSubscription = viewModel.$status.sink { [weak self] _ in
             self?.updateStatusIcon()
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        viewModel.stopDeviceTracking()
         panelController?.dispose()
     }
 
