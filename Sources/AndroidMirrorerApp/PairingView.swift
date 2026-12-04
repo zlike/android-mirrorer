@@ -14,6 +14,24 @@ struct PairingView: View {
     @State private var rememberService = false
 
     var body: some View {
+        ScrollView {
+            pairingContent
+        }
+        .frame(width: 390)
+        .frame(maxHeight: 540)
+        .task { viewModel.startWirelessDiscovery() }
+        .onDisappear { viewModel.stopWirelessDiscoveryIfUnneeded() }
+        .onChange(of: viewModel.wirelessServices) { _, snapshot in
+            Task { await pairMatchingQR(in: snapshot) }
+        }
+        .onChange(of: isWorking) { _, working in
+            if !working {
+                Task { await pairMatchingQR(in: viewModel.wirelessServices) }
+            }
+        }
+    }
+
+    private var pairingContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Wireless Debugging")
                 .font(.headline)
@@ -60,12 +78,16 @@ struct PairingView: View {
             }
             .font(.caption)
             if !viewModel.wirelessStatus.isEmpty {
-                Text(viewModel.wirelessStatus).font(.caption).foregroundStyle(.secondary)
+                Text(viewModel.wirelessStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !status.isEmpty {
                 Text(status)
                     .font(.caption)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
@@ -73,17 +95,6 @@ struct PairingView: View {
             }
         }
         .padding(20)
-        .frame(width: 390)
-        .task { viewModel.startWirelessDiscovery() }
-        .onDisappear { viewModel.stopWirelessDiscoveryIfUnneeded() }
-        .onChange(of: viewModel.wirelessServices) { _, snapshot in
-            Task { await pairMatchingQR(in: snapshot) }
-        }
-        .onChange(of: isWorking) { _, working in
-            if !working {
-                Task { await pairMatchingQR(in: viewModel.wirelessServices) }
-            }
-        }
     }
 
     private func pair() async {
