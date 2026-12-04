@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import dnssd
 @testable import ADBKit
 
 @Suite struct ADBKitTests {
@@ -320,58 +321,129 @@ import Testing
         }
     }
 
-    @Test func pairingCacheResolutionSelectsOnlyMatchingPairingInstance() throws {
+    @Test func pairingCacheResolutionDistinguishesAbsentUnusableAndAmbiguous() throws {
         let service = WirelessService(name: "studio-synthetic", kind: .pairing)
         let listing = """
         List of discovered mdns services
-        studio-unrelated _adb-tls-pairing._tcp 192.0.2.1:12345
-        studio-synthetic _adb-tls-connect._tcp 192.0.2.2:23456
-        studio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567
+        studio-unrelated\t_adb-tls-pairing._tcp\t192.0.2.1:12345
+        studio-synthetic\t_adb-tls-connect._tcp\t192.0.2.2:23456
+        studio-synthetic\t_adb-tls-pairing._tcp\t192.0.2.3:34567
         """
         #expect(try ADBClient.pairingAddress(for: service, in: listing) == "192.0.2.3:34567")
-        #expect(throws: ADBError.self) {
-            try ADBClient.pairingAddress(for: service, in: "List of discovered mdns services\n")
-        }
+        #expect(try ADBClient.pairingAddress(for: service, in: "List of discovered mdns services\n") == nil)
         for invalid in ["0.0.0.0:12345", "192.0.2.3:0", "192.0.2.999:12345", "192.0.2.3:99999"] {
-            #expect(throws: ADBError.self) {
+            #expect(throws: PairingEndpointError.unusableADBEndpoint) {
                 try ADBClient.pairingAddress(
                     for: service, in: "studio-synthetic _adb-tls-pairing._tcp \(invalid)")
             }
         }
-        #expect(throws: ADBError.self) {
+        #expect(throws: PairingEndpointError.ambiguousADBEndpoint) {
             try ADBClient.pairingAddress(for: service, in: listing + "\nstudio-synthetic _adb-tls-pairing._tcp 192.0.2.4:45678")
         }
     }
 
-    @Test func servicePairingPreflightsCacheAndUsesExplicitEndpoint() async throws {
-        let runner = PairingCacheRunner()
-        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner)
-        let stages = PairingStages()
-        _ = try await client.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
-                                  code: "synthetic-only") { stage in await stages.append(stage) }
-        #expect(runner.commands == [["mdns", "services"], ["pair", "192.0.2.3:34567"]])
-        #expect(await stages.values == [.cacheLookupStarted, .cacheEndpointReady, .handshakeStarted, .paired])
-        let unavailable = RecordingRunner(response: "List of discovered mdns services\n")
-        let unavailableClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: unavailable)
-        let failedStages = PairingStages()
-        await #expect(throws: ADBError.self) {
-            try await unavailableClient.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
-                                             code: "synthetic-only") { stage in await failedStages.append(stage) }
-        }
-        #expect(await failedStages.values == [.cacheLookupStarted, .cacheLookupFailed])
-        #expect(unavailable.arguments == ["mdns", "services"])
-        #expect(unavailable.standardInput == nil)
+    @Test func servicePairingPrefersADBCacheThenFallsBackToNativeResolution() async throws {
+        let service = WirelessService(name: "studio-synthetic", kind: .pairing)
+        let cached = PairingCacheRunner()
+        let unusedResolver = FakeResolver(result: .failure(PairingEndpointError.nativeResolutionTimedOut))
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: cached,
+                                   endpointResolver: unusedResolver)
+        let cachedStages = PairingStages()
+        _ = try await client.pair(service: service, code: "synthetic-only") { stage in await cachedStages.append(stage) }
+        #expect(cached.commands == [["mdns", "services"], ["pair", "192.0.2.3:34567"]])
+        #expect(unusedResolver.calls == 0)
+        #expect(await cachedStages.values == [.cacheLookupStarted, .cacheEndpointReady, .handshakeStarted, .paired])
 
-        let handshakeClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
-                                            runner: PairingCacheRunner(failHandshake: true))
-        let handshakeStages = PairingStages()
-        await #expect(throws: ADBError.self) {
-            try await handshakeClient.pair(service: WirelessService(name: "studio-synthetic", kind: .pairing),
-                                           code: "synthetic-only") { stage in await handshakeStages.append(stage) }
-        }
-        #expect(await handshakeStages.values == [
-            .cacheLookupStarted, .cacheEndpointReady, .handshakeStarted, .handshakeFailed
+        let missing = PairingCacheRunner(listing: "List of discovered mdns services\n")
+        let resolver = FakeResolver(result: .success("192.0.2.9:40000"))
+        let fallback = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: missing,
+                                     endpointResolver: resolver)
+        let fallbackStages = PairingStages()
+        _ = try await fallback.pair(service: service, code: "synthetic-only") { stage in await fallbackStages.append(stage) }
+        #expect(missing.commands == [["mdns", "services"], ["pair", "192.0.2.9:40000"]])
+        #expect(resolver.calls == 1)
+        #expect(await fallbackStages.values == [
+            .cacheLookupStarted, .cacheMiss, .nativeResolutionStarted, .nativeEndpointReady, .handshakeStarted, .paired
         ])
+
+        for failure in [PairingEndpointError.nativeResolutionTimedOut, .nativeAmbiguousAddress] {
+            let runner = PairingCacheRunner(listing: "")
+            let failing = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner,
+                                        endpointResolver: FakeResolver(result: .failure(failure)))
+            let failedStages = PairingStages()
+            await #expect(throws: failure) {
+                try await failing.pair(service: service, code: "synthetic-only") { stage in await failedStages.append(stage) }
+            }
+            #expect(runner.commands == [["mdns", "services"]])
+            #expect(await failedStages.values == [
+                .cacheLookupStarted, .cacheMiss, .nativeResolutionStarted, .nativeResolutionFailed
+            ])
+        }
+        let ambiguous = PairingCacheRunner(listing: """
+        studio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567
+        studio-synthetic _adb-tls-pairing._tcp 192.0.2.4:34567
+        """)
+        let noFallback = FakeResolver(result: .success("192.0.2.9:40000"))
+        let ambiguousClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: ambiguous,
+                                            endpointResolver: noFallback)
+        await #expect(throws: PairingEndpointError.ambiguousADBEndpoint) {
+            try await ambiguousClient.pair(service: service, code: "synthetic-only")
+        }
+        #expect(ambiguous.commands == [["mdns", "services"]])
+        #expect(noFallback.calls == 0)
+    }
+
+    /// Registers a synthetic local-only service and A record on this Mac; nothing is multicast.
+    @Test func nativeResolverResolvesLocalOnlySyntheticService() async throws {
+        let suffix = UUID().uuidString.prefix(8)
+        let host = "adbkit-test-\(suffix).local."
+        let name = "adbkit-test-\(suffix)"
+        var connection: DNSServiceRef?
+        #expect(DNSServiceCreateConnection(&connection) == kDNSServiceErr_NoError)
+        defer { if let connection { DNSServiceRefDeallocate(connection) } }
+        var record: DNSRecordRef?
+        var ipv4 = in_addr()
+        inet_pton(AF_INET, "127.0.0.1", &ipv4)
+        let recordStatus = withUnsafeBytes(of: &ipv4) { bytes in
+            DNSServiceRegisterRecord(connection, &record, DNSServiceFlags(kDNSServiceFlagsUnique),
+                                     kDNSServiceInterfaceIndexLocalOnly, host, UInt16(kDNSServiceType_A),
+                                     UInt16(kDNSServiceClass_IN), UInt16(bytes.count), bytes.baseAddress, 120,
+                                     { _, _, _, _, _ in }, nil)
+        }
+        #expect(recordStatus == kDNSServiceErr_NoError)
+        var registration: DNSServiceRef?
+        let port = UInt16(43210).bigEndian
+        #expect(DNSServiceRegister(&registration, 0, kDNSServiceInterfaceIndexLocalOnly, name,
+                                   WirelessServiceKind.pairing.rawValue, "local.", host, port, 0, nil,
+                                   nil, nil) == kDNSServiceErr_NoError)
+        defer { if let registration { DNSServiceRefDeallocate(registration) } }
+        let queue = DispatchQueue(label: "ADBKitTests.DNSSDRegistration")
+        DNSServiceSetDispatchQueue(connection, queue)
+        DNSServiceSetDispatchQueue(registration, queue)
+
+        let endpoint = try await DNSSDPairingResolver().resolveIPv4Endpoint(
+            for: WirelessService(name: name, kind: .pairing), timeout: 5)
+        #expect(endpoint == "127.0.0.1:43210")
+        await #expect(throws: PairingEndpointError.nativeResolutionTimedOut) {
+            try await DNSSDPairingResolver().resolveIPv4Endpoint(
+                for: WirelessService(name: "adbkit-absent-\(suffix)", kind: .pairing), timeout: 0.5)
+        }
+    }
+}
+
+private final class FakeResolver: PairingEndpointResolving, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedCalls = 0
+    private let result: Result<String, Error>
+    var calls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedCalls
+    }
+    init(result: Result<String, Error>) { self.result = result }
+    func resolveIPv4Endpoint(for service: WirelessService, timeout: TimeInterval) async throws -> String {
+        lock.withLock { storedCalls += 1 }
+        return try result.get()
     }
 }
 
@@ -417,7 +489,12 @@ private final class PairingCacheRunner: ADBCommandRunning, @unchecked Sendable {
     private let lock = NSLock()
     private let failHandshake: Bool
     private var storedCommands: [[String]] = []
-    init(failHandshake: Bool = false) { self.failHandshake = failHandshake }
+    private let listing: String
+    init(listing: String = "List of discovered mdns services\nstudio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567\n",
+         failHandshake: Bool = false) {
+        self.listing = listing
+        self.failHandshake = failHandshake
+    }
     var commands: [[String]] {
         lock.lock()
         defer { lock.unlock() }
@@ -429,7 +506,7 @@ private final class PairingCacheRunner: ADBCommandRunning, @unchecked Sendable {
         storedCommands.append(command.arguments)
         lock.unlock()
         let response = command.arguments == ["mdns", "services"]
-            ? "List of discovered mdns services\nstudio-synthetic _adb-tls-pairing._tcp 192.0.2.3:34567\n"
+            ? listing
             : (failHandshake ? "Failed: synthetic failure\n" : "Enter pairing code: Successfully paired to synthetic endpoint\n")
         return AsyncThrowingStream { continuation in
             continuation.yield(Data(response.utf8))

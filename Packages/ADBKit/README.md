@@ -29,11 +29,19 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   locally, retain the credentials only for that pairing session, wait for a pairing
   service for which `qr.matches(service)` is true, then call
   `client.pair(service: service, code: qr.password)`. This performs one user-action
-  `adb mdns services` query, privately matches the QR instance and pairing type,
-  validates a unique usable IPv4:port, and passes that explicit endpoint to ADB.
-  macOS browsing does not establish that ADB's independent cache is ready.
-  Cache absence, unusable IPv4 or ambiguous endpoints fail explicitly without
-  starting a pairing attempt or automatic retries. Never log the raw listing.
+  `adb mdns services` query and privately matches the QR instance and pairing type.
+  macOS browsing does not establish that ADB's independent cache is ready, so when
+  ADB has **no** entry, the same instance is resolved once through mDNSResponder
+  (`DNSServiceResolve` + IPv4 `DNSServiceGetAddrInfo`, bounded by
+  `ADBClient.nativeResolutionTimeout`). Neither lookup opens a connection to the
+  phone, so the one-shot pairing server receives exactly one handshake, at a unique
+  validated IPv4:port. Outcomes are typed `PairingEndpointError` values: ADB entry
+  unusable or ambiguous (no native fallback, since ADB holds conflicting state),
+  native timeout/failure code, no IPv4, or multiple IPv4 addresses. None start a
+  pairing attempt, and there are no automatic retries. Error text contains no
+  names, addresses or codes; never log the raw listing or resolved endpoint.
+  Sandboxed hosts need `NSBonjourServices` to include `_adb-tls-pairing._tcp`
+  and Local Network access, as for NWBrowser.
   QR scanning makes
   the **phone** advertise this service; the Mac must not advertise it.
 - Use `client.connect(address:)` with a **connect** service's `adbAddress` or the
@@ -81,7 +89,8 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
 Tracking is a single `adb track-devices -l` process; discovery is two NWBrowsers.
 There are no repeating timers and no `adb devices`/`adb mdns services` polling.
 QR pairing does a single `adb mdns services` preflight per explicit pairing action,
-not a repeated or background discovery query.
+plus at most one bounded native DNS-SD resolution when ADB's cache lacks the service;
+neither is a repeated or background discovery query.
 Approved reconnects attempt immediately, then after 1, 2, 5 and 15 seconds;
 exhaustion waits for that service to change/disappear and reappear or explicit
 approval changes. Unrelated or identical snapshots do not restart retries.
