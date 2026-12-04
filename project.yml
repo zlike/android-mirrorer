@@ -1,0 +1,33 @@
+name: AndroidMirrorer
+options:
+  bundleIdPrefix: dev.zlike
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  AndroidMirrorerApp:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/AndroidMirrorerApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.zlike.android-mirrorer
+        PRODUCT_NAME: Android Mirrorer
+        INFOPLIST_FILE: Resources/Info.plist
+        SWIFT_VERSION: "6.0"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_APP_SANDBOX: NO
+    scheme:
+      testTargets:
+        - AndroidMirrorerAppTests
+  AndroidMirrorerAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/AndroidMirrorerAppTests
+    dependencies:
+      - target: AndroidMirrorerApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES

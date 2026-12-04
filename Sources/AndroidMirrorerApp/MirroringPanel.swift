@@ -1,0 +1,163 @@
+import SwiftUI
+
+struct MirroringPanel: View {
+    @ObservedObject var viewModel: MirrorerViewModel
+    let onPinChanged: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().opacity(0.55)
+            displayPicker
+            preview
+            navigationControls
+            footer
+        }
+        .frame(minWidth: 340, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "iphone")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.selectedDeviceName ?? "Android Mirrorer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text(viewModel.status.label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button {
+                viewModel.isMuted.toggle()
+            } label: {
+                Image(systemName: viewModel.isMuted ? "speaker.slash" : "speaker.wave.2")
+            }
+            .help(viewModel.isMuted ? "Unmute" : "Mute")
+            .disabled(!viewModel.hasActiveStream)
+            Button {
+                viewModel.isScreenOff.toggle()
+            } label: {
+                Image(systemName: viewModel.isScreenOff ? "sun.max" : "moon.zzz")
+            }
+            .help(viewModel.isScreenOff ? "Turn device screen on" : "Turn device screen off")
+            .disabled(!viewModel.hasActiveStream)
+            Button {
+                onPinChanged(!viewModel.isPinned)
+            } label: {
+                Image(systemName: viewModel.isPinned ? "pin.fill" : "pin")
+            }
+            .help(viewModel.isPinned ? "Return to menu bar panel" : "Detach as a floating window")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    private var displayPicker: some View {
+        HStack {
+            Label("Display", systemImage: "rectangle.on.rectangle")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("Display", selection: $viewModel.displayMode) {
+                ForEach(DisplayMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 144)
+            .disabled(viewModel.hasActiveStream)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var preview: some View {
+        VStack(spacing: 12) {
+            Image(systemName: viewModel.status.symbolName)
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(.secondary)
+            Text(emptyTitle)
+                .font(.system(size: 14, weight: .semibold))
+            Text(emptyDescription)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 270)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.primary.opacity(0.025))
+        .padding(.horizontal, 12)
+    }
+
+    private var navigationControls: some View {
+        HStack(spacing: 26) {
+            navButton("chevron.left", title: "Back")
+            navButton("circle", title: "Home")
+            navButton("square.on.square", title: "Recents")
+            Divider().frame(height: 24)
+            navButton("speaker.minus", title: "Volume down")
+            navButton("speaker.plus", title: "Volume up")
+            navButton("power", title: "Power")
+        }
+        .padding(.vertical, 15)
+        .disabled(!viewModel.hasActiveStream)
+        .opacity(viewModel.hasActiveStream ? 1 : 0.4)
+    }
+
+    private var footer: some View {
+        HStack {
+            Image(systemName: "wifi")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text("Connect a device to begin")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Settings…") {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            }
+            .font(.system(size: 11))
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+    }
+
+    private var emptyTitle: String {
+        switch viewModel.status {
+        case .disconnected: "No Android device connected"
+        case .connectedIdle: "Ready to mirror"
+        case .streaming: "Waiting for video"
+        case .error: "Unable to connect"
+        }
+    }
+
+    private var emptyDescription: String {
+        switch viewModel.status {
+        case .disconnected:
+            "Pair a device with Wireless Debugging or connect it over USB."
+        case .connectedIdle:
+            "Start mirroring from the device list when discovery is available."
+        case .streaming:
+            "The stream is active, but no video frame has arrived yet."
+        case .error(let message):
+            message
+        }
+    }
+
+    private func navButton(_ symbol: String, title: String) -> some View {
+        Button {} label: {
+            Image(systemName: symbol)
+                .frame(width: 20, height: 20)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+    }
+}

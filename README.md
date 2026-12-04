@@ -1,1 +1,22 @@
-# android-mirrorer
+# Android Mirrorer
+
+Native macOS menu-bar app for Android device mirroring. The current shell provides
+an anchored menu-bar panel, a detachable floating window, status presentation,
+display-mode selection, and preferences. Device discovery and mirroring controls
+remain disabled until their ADB and scrcpy adapters are integrated.
+
+## Build and test
+
+```sh
+swift build
+swift test
+```
+
+`project.yml` is the XcodeGen project definition for producing a normal `.app`
+bundle. It requires XcodeGen and Xcode; generate the project with
+`xcodegen generate`, then build the `AndroidMirrorerApp` scheme in Xcode.
+
+Wireless discovery uses Bonjour service declarations for Android Wireless
+Debugging. Pairing still requires the user to enable Wireless Debugging on the
+device. Organization-managed devices may prohibit debugging or screen capture;
+the app does not bypass those policies.

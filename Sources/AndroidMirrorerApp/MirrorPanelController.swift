@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class MirrorPanelController {
+    private let panel: NSPanel
+    private let viewModel: MirrorerViewModel
+    private weak var statusItem: NSStatusItem?
+    private var outsideClickMonitor: Any?
+    private var globalClickMonitor: Any?
+
+    private let anchoredSize = NSSize(width: 380, height: 620)
+    private let savedFrameKey = "mirrorPanelFrame"
+
+    init(viewModel: MirrorerViewModel, statusItem: NSStatusItem?) {
+        self.viewModel = viewModel
+        self.statusItem = statusItem
+        panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: anchoredSize),
+            styleMask: [.nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        configureContent()
+        configurePanel()
+        installOutsideClickMonitors()
+    }
+
+    func toggle() {
+        if panel.isVisible {
+            close()
+        } else {
+            show()
+        }
+    }
+
+    func show() {
+        if viewModel.isPinned {
+            restoreFloatingFrame()
+        } else {
+            positionBelowStatusItem()
+        }
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func close() {
+        panel.orderOut(nil)
+    }
+
+    func dispose() {
+        close()
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+            self.outsideClickMonitor = nil
+        }
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+    }
+
+    func setPinned(_ pinned: Bool) {
+        guard viewModel.isPinned != pinned else { return }
+        viewModel.isPinned = pinned
+        if pinned {
+            panel.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.isMovableByWindowBackground = true
+            panel.level = .floating
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            panel.contentAspectRatio = NSSize(width: anchoredSize.width, height: anchoredSize.height)
+            panel.minSize = NSSize(width: 340, height: 520)
+            panel.maxSize = NSSize(width: 760, height: 1240)
+            restoreFloatingFrame()
+        } else {
+            saveFloatingFrame()
+            panel.styleMask = [.nonactivatingPanel, .fullSizeContentView]
+            panel.isMovableByWindowBackground = false
+            panel.level = .statusBar
+            panel.collectionBehavior = [.transient, .canJoinAllSpaces]
+            panel.minSize = anchoredSize
+            panel.maxSize = anchoredSize
+            positionBelowStatusItem()
+        }
+    }
+
+    private func configurePanel() {
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.hasShadow = true
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.transient, .canJoinAllSpaces]
+        panel.minSize = anchoredSize
+        panel.maxSize = anchoredSize
+    }
+
+    private func configureContent() {
+        let visualEffect = NSVisualEffectView()
+        visualEffect.material = .hudWindow
+        visualEffect.blendingMode = .behindWindow
+        visualEffect.state = .active
+        visualEffect.wantsLayer = true
+        visualEffect.layer?.cornerRadius = 14
+        visualEffect.layer?.masksToBounds = true
+
+        let host = NSHostingView(rootView: MirroringPanel(viewModel: viewModel) { [weak self] pinned in
+            self?.setPinned(pinned)
+        })
+        host.translatesAutoresizingMaskIntoConstraints = false
+        visualEffect.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
+            host.topAnchor.constraint(equalTo: visualEffect.topAnchor),
+            host.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor)
+        ])
+        panel.contentView = visualEffect
+    }
+
+    private func positionBelowStatusItem() {
+        guard let button = statusItem?.button, let screen = button.window?.screen else { return }
+        let anchor = button.window?.convertToScreen(button.convert(button.bounds, to: nil)) ?? .zero
+        panel.setFrame(
+            PanelGeometry.anchoredFrame(below: anchor, size: anchoredSize, within: screen.visibleFrame),
+            display: true
+        )
+    }
+
+    private func restoreFloatingFrame() {
+        guard
+            let saved = UserDefaults.standard.string(forKey: savedFrameKey),
+            let screen = NSScreen.main
+        else {
+            positionBelowStatusItem()
+            return
+        }
+        let frame = PanelGeometry.clampedFrame(NSRectFromString(saved), within: screen.visibleFrame)
+        panel.setFrame(frame, display: true)
+    }
+
+    private func saveFloatingFrame() {
+        UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: savedFrameKey)
+    }
+
+    private func installOutsideClickMonitors() {
+        outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.panel.isVisible, !self.viewModel.isPinned else { return event }
+            if event.window !== self.panel {
+                self.close()
+            }
+            return event
+        }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.panel.isVisible, !self.viewModel.isPinned else { return }
+                let point = NSEvent.mouseLocation
+                let statusFrame = self.statusItem?.button?.window?.frame ?? .zero
+                if !self.panel.frame.contains(point) && !statusFrame.contains(point) {
+                    self.close()
+                }
+            }
+        }
+    }
+
+}
