@@ -89,12 +89,14 @@ final class MirrorerViewModel: ObservableObject {
     init(defaults: UserDefaults = .standard, diagnosticLog: DiagnosticLog = DiagnosticLog(),
          recoveryDelays: [Duration] = TrackingRecovery.defaultDelays,
          serverProbe: @escaping @Sendable (UInt16) async -> Bool = { await ADBServerProbe.isRunning(port: $0) },
-         identity: (@Sendable (ADBDevice) async throws -> String)? = nil) {
+         identity: (@Sendable (ADBDevice) async throws -> String)? = nil,
+         client: ADBClient? = nil) {
         self.defaults = defaults
         self.diagnosticLog = diagnosticLog
         self.recoveryDelays = recoveryDelays
         self.serverProbe = serverProbe
         self.identityOverride = identity
+        self.adbClient = client
         displayMode = DisplayMode(
             rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
         ) ?? .virtual
