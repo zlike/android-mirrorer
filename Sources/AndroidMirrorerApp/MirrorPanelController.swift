@@ -148,8 +148,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
         return CGSize(width: content.width - preview.width, height: content.height - preview.height)
     }
 
-    /// Chrome height changes when the stream starts (the picker compacts); refit a bounded
-    /// number of times so text reflow can never make the panel oscillate.
+    /// Refit a bounded number of times so text reflow cannot make the panel oscillate.
     private func previewChanged(_ preview: CGSize) {
         lastPreview = preview
         guard let video = viewModel.videoPixelSize, !panel.inLiveResize, chromeRefits < 3 else { return }

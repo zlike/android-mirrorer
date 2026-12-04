@@ -3,6 +3,25 @@ import Foundation
 import Testing
 @testable import AndroidMirrorerApp
 
+@MainActor @Test func displayDefaultPreservesSavedPreferences() throws {
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    #expect(MirrorerViewModel(defaults: defaults).displayMode == .main)
+    defaults.set("invalid", forKey: DisplayMode.defaultsKey)
+    #expect(DisplayMode.resolved(defaults.string(forKey: DisplayMode.defaultsKey)) == .main)
+    #expect(MirrorerViewModel(defaults: defaults).displayMode == .main)
+    defaults.set(DisplayMode.virtual.rawValue, forKey: DisplayMode.defaultsKey)
+    let model = MirrorerViewModel(defaults: defaults)
+    #expect(model.displayMode == .virtual)
+    model.displayMode = .main
+    #expect(defaults.string(forKey: DisplayMode.defaultsKey) == DisplayMode.virtual.rawValue)
+    #expect(MirrorerViewModel(defaults: defaults).displayMode == .virtual)
+    defaults.set(DisplayMode.main.rawValue, forKey: DisplayMode.defaultsKey)
+    #expect(MirrorerViewModel(defaults: defaults).displayMode == .main)
+}
+
 @MainActor @Test func deviceTrackingDistinguishesConnectedFromStreaming() throws {
     let model = MirrorerViewModel()
     let devices = try DeviceTrackParser.parseSnapshot("abc device model:Pixel_9\n")

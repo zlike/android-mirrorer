@@ -31,6 +31,11 @@ enum DisplayMode: String, CaseIterable, Identifiable {
     case virtual = "Virtual"
     case main = "Main"
 
+    static let defaultsKey = "defaultDisplayMode"
+    static func resolved(_ value: String?) -> DisplayMode {
+        value.flatMap(DisplayMode.init(rawValue:)) ?? .main
+    }
+
     var id: String { rawValue }
 }
 
@@ -74,9 +79,7 @@ final class MirrorerViewModel: ObservableObject {
         self.diagnosticLog = diagnosticLog
         self.recoveryDelays = recoveryDelays
         self.serverProbe = serverProbe
-        displayMode = DisplayMode(
-            rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
-        ) ?? .virtual
+        displayMode = DisplayMode.resolved(defaults.string(forKey: DisplayMode.defaultsKey))
     }
 
     func record(_ event: DiagnosticLog.Event, error: Error? = nil, elapsed: TimeInterval? = nil,
