@@ -69,7 +69,7 @@ private actor FixtureSocketFactory: ScrcpySocketFactory {
     }
 }
 
-@Test(.enabled(if: FileManager.default.fileExists(atPath: serverURL.path),
+@MainActor @Test(.enabled(if: FileManager.default.fileExists(atPath: serverURL.path),
                "Run ScrcpyCore/fetch-server.sh to exercise the integrated session"))
 func sessionBridgesADBPacketsAudioAndInputWithoutADevice() async throws {
     let recorder = CommandRecorder()
@@ -90,8 +90,20 @@ func sessionBridgesADBPacketsAudioAndInputWithoutADevice() async throws {
     let video = FixtureSocket(videoData)
     let audio = FixtureSocket(audioData)
     let control = FixtureSocket()
+    let suite = "AndroidMirrorerTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "fixture-hardware" })
+    let devices = try DeviceTrackParser.parseSnapshot("fixture device\nother device\n")
+    model.updateDevices(devices)
+    #expect(model.selectedDeviceSerial == nil)
+    model.enrollDevice("fixture")
+    for _ in 0..<100 { await Task.yield() }
+    let selected = try #require(model.selectedDeviceSerial)
+    #expect(model.isEligible(selected))
+    #expect(!model.isEligible("other"))
     let session = ScrcpySession(
-        adb: ScrcpyADBAdapter(client: client, serial: "fixture"),
+        adb: ScrcpyADBAdapter(client: client, serial: selected),
         sockets: FixtureSocketFactory([video, audio, control]),
         serverURL: serverURL, scid: 42
     )
@@ -122,6 +134,10 @@ func sessionBridgesADBPacketsAudioAndInputWithoutADevice() async throws {
     #expect(commands.contains { $0.last?.contains("'/system/bin/env' 'CLASSPATH=") == true })
     #expect(commands.contains { $0.contains("--remove") && $0.contains("tcp:2345") })
     #expect(commands.contains { $0.last?.contains("'rm' '-f' '--'") == true })
+    #expect(commands.filter { $0.contains("-s") }.allSatisfy { $0.contains("fixture") && !$0.contains("other") })
+    model.updateDevices([devices[1]])
+    #expect(model.selectedDeviceSerial == nil)
+    #expect(!model.isEligible("other"))
 }
 
 @MainActor @Test func profileFrameRateIsCappedAtDisplayRefresh() throws {

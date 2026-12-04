@@ -7,6 +7,7 @@ struct MirroringPanel: View {
     @AppStorage(VirtualDisplayApp.appKey) private var virtualDisplayApp = ""
     let onPinChanged: (Bool) -> Void
     @State private var showPairing = false
+    @State private var showForgetConfirmation = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,6 +23,13 @@ struct MirroringPanel: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .sheet(isPresented: $showPairing) {
             PairingView(viewModel: viewModel)
+        }
+        .confirmationDialog("Forget the enrolled device?", isPresented: $showForgetConfirmation) {
+            Button("Forget Device", role: .destructive) {
+                Task { await viewModel.forgetDevice() }
+            }
+        } message: {
+            Text("Mirroring will stop and this app's Wi-Fi reconnect approval will be removed. ADB pairing remains on the phone and shared server.")
         }
     }
 
@@ -45,21 +53,6 @@ struct MirroringPanel: View {
                     .foregroundStyle(.orange)
                     .help(viewModel.diagnosticWarning)
                     .accessibilityLabel(viewModel.diagnosticWarning)
-            }
-            if !viewModel.devices.isEmpty {
-                Menu {
-                    ForEach(viewModel.devices, id: \.serial) { device in
-                        Button {
-                            viewModel.selectDevice(device.serial)
-                        } label: {
-                            Text("\(device.properties["model"] ?? device.serial) (\(device.transport.rawValue), \(device.state))")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "iphone.and.arrow.forward")
-                }
-                .disabled(viewModel.hasActiveStream)
-                .help("Select an ADB transport")
             }
             Button {
                 viewModel.coordinator?.setMuted(!viewModel.isMuted)
@@ -136,6 +129,34 @@ struct MirroringPanel: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 270)
+                    if !viewModel.deviceMessage.isEmpty {
+                        Text(viewModel.deviceMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    if !viewModel.hasEnrollment && !viewModel.devices.isEmpty &&
+                        !viewModel.devices.contains(where: \.isReady) {
+                        Text("Authorize USB or Wireless Debugging on the phone and wait for it to come online.")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                    }
+                    if viewModel.unverifiedCandidate != nil {
+                        Button("Use Unverified Device") { viewModel.confirmUnverifiedDevice() }
+                        Button("Cancel") { viewModel.cancelUnverifiedDevice() }
+                    } else if !viewModel.hasEnrollment {
+                        ForEach(viewModel.devices.filter(\.isReady), id: \.serial) { device in
+                            Button("Use \(device.properties["model"] ?? "Android") (\(device.transport.rawValue), \(device.serial))") {
+                                viewModel.enrollDevice(device.serial)
+                            }
+                            .disabled(viewModel.isIdentifyingDevice)
+                        }
+                    } else if viewModel.selectedDeviceSerial != nil &&
+                                viewModel.devices.contains(where: { $0.serial != viewModel.selectedDeviceSerial }) {
+                        Text("Other connected transports are ignored. Forget the enrolled device to use another.")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                    }
                 }
             }
         }
@@ -195,6 +216,12 @@ struct MirroringPanel: View {
             }
             .font(.system(size: 11))
             .buttonStyle(.plain)
+            if viewModel.hasEnrollment {
+                Button("Forget…") { showForgetConfirmation = true }
+                    .disabled(viewModel.isStopping)
+                    .font(.system(size: 11))
+                    .buttonStyle(.plain)
+            }
             Button("Settings…") {
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             }
