@@ -166,7 +166,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
     private func installOutsideClickMonitors() {
         outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, self.panel.isVisible, !self.viewModel.isPinned else { return event }
-            if event.window !== self.panel && event.window !== self.statusItem?.button?.window {
+            if !Self.isPanelInteraction(event.window, panel: self.panel, statusWindow: self.statusItem?.button?.window) {
                 self.close()
             }
             return event
@@ -181,6 +181,17 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
                 }
             }
         }
+    }
+
+    static func isPanelInteraction(_ window: NSWindow?, panel: NSWindow, statusWindow: NSWindow?) -> Bool {
+        var current = window
+        while let window = current {
+            if window === panel || window === statusWindow {
+                return true
+            }
+            current = window.sheetParent ?? window.parent
+        }
+        return false
     }
 
 }
