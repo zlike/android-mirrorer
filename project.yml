@@ -4,6 +4,8 @@ options:
   deploymentTarget:
     macOS: "14.0"
 packages:
+  ADBKit:
+    path: Packages/ADBKit
   InputMapper:
     path: InputMapper
   ScrcpyCore:
@@ -17,6 +19,7 @@ targets:
       - path: ScrcpyCore/Resources/scrcpy-server.jar
         buildPhase: resources
     dependencies:
+      - package: ADBKit
       - package: InputMapper
       - package: ScrcpyCore
     settings:

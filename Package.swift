@@ -8,16 +8,19 @@ let package = Package(
         .executable(name: "AndroidMirrorerApp", targets: ["AndroidMirrorerApp"])
     ],
     dependencies: [
+        .package(path: "Packages/ADBKit"),
         .package(path: "InputMapper"),
         .package(path: "ScrcpyCore")
     ],
     targets: [
         .executableTarget(name: "AndroidMirrorerApp", dependencies: [
+            .product(name: "ADBKit", package: "ADBKit"),
             .product(name: "InputMapper", package: "InputMapper"),
             .product(name: "ScrcpyCore", package: "ScrcpyCore")
         ]),
         .testTarget(name: "AndroidMirrorerAppTests", dependencies: [
             "AndroidMirrorerApp",
+            .product(name: "ADBKit", package: "ADBKit"),
             .product(name: "InputMapper", package: "InputMapper"),
             .product(name: "ScrcpyCore", package: "ScrcpyCore")
         ])
