@@ -1,0 +1,318 @@
+import Foundation
+import Testing
+@testable import ADBKit
+
+@Suite struct ADBKitTests {
+    private func frame(_ text: String) -> Data {
+        Data((String(format: "%04x", text.utf8.count) + text).utf8)
+    }
+
+    @Test func trackingPartialAndCoalescedFramesIncludingEmptySnapshot() throws {
+        let text = "PIXEL\tdevice product:husky model:Pixel_8_Pro transport_id:1\n192.168.1.3:34567\toffline transport_id:2\n"
+        let bytes = frame(text) + frame("") + frame("OTHER\tunauthorized\n")
+        var parser = DeviceTrackParser()
+        #expect(try parser.append(Data(bytes.prefix(3))) == [])
+        #expect(try parser.append(Data(bytes.dropFirst(3).prefix(9))) == [])
+        let snapshots = try parser.append(Data(bytes.dropFirst(12)))
+        #expect(snapshots.count == 3)
+        #expect(snapshots[0].map(\.state) == ["device", "offline"])
+        #expect(snapshots[0][0].properties["model"] == "Pixel_8_Pro")
+        #expect(snapshots[0][0].transport == .usb)
+        #expect(snapshots[0][1].transport == .wifi)
+        #expect(snapshots[1].isEmpty)
+        #expect(!snapshots[2][0].isReady)
+        try parser.finish()
+    }
+
+    @Test func invalidAndTruncatedTrackingDataAreReported() throws {
+        var invalid = DeviceTrackParser()
+        #expect(throws: ADBError.self) { try invalid.append(Data("zzzz".utf8)) }
+        var truncated = DeviceTrackParser()
+        _ = try truncated.append(Data("0005abc".utf8))
+        #expect(throws: ADBError.self) { try truncated.finish() }
+        #expect(throws: ADBError.self) { try DeviceTrackParser.parseSnapshot("malformed") }
+        let devices = try DeviceTrackParser.parseSnapshot("USB no permissions (user denied)\n")
+        #expect(devices.first?.state == "no permissions")
+    }
+
+    @Test func qrPayloadAndMatching() throws {
+        let qr = try QRPairing(serviceName: "studio-test", password: "0123456789")
+        #expect(qr.payload == "WIFI:T:ADB;S:studio-test;P:0123456789;;")
+        #expect(qr.matches(WirelessService(name: qr.serviceName, kind: .pairing)))
+        #expect(!qr.matches(WirelessService(name: qr.serviceName, kind: .connect)))
+        #expect(throws: ADBError.self) { try QRPairing(serviceName: "studio-x;P:injected", password: "0123456789") }
+        #expect(throws: ADBError.self) { try QRPairing(serviceName: "studio-x", password: "short") }
+        let generated = QRPairing.generate()
+        _ = try QRPairing(serviceName: generated.serviceName, password: generated.password)
+        #expect(generated.password != QRPairing.generate().password)
+    }
+
+    @Test func usbPreferenceRequiresSameVerifiedIdentityAndOnlineState() throws {
+        let devices = try DeviceTrackParser.parseSnapshot(
+            "USB device\nOTHER device\nadb-wifi._adb-tls-connect._tcp device\n")
+        let wifi = IdentifiedDevice(device: devices[2], hardwareSerial: "verified")
+        let usb = IdentifiedDevice(device: devices[0], hardwareSerial: "verified")
+        let other = IdentifiedDevice(device: devices[1], hardwareSerial: "other")
+        #expect(TransportSelector.preferred(for: "verified", in: [wifi, other])?.serial == wifi.device.serial)
+        #expect(TransportSelector.preferred(for: "verified", in: [wifi, usb, other])?.serial == "USB")
+        let offline = try DeviceTrackParser.parseSnapshot("USB offline\n")[0]
+        #expect(TransportSelector.preferred(for: "verified", in: [
+            wifi, IdentifiedDevice(device: offline, hardwareSerial: "verified")
+        ])?.serial == wifi.device.serial)
+        #expect(TransportSelector.preferred(for: "", in: [wifi, usb]) == nil)
+    }
+
+    @Test func clientArgumentsShellQuotingAndZeroStatusConnectionFailure() async throws {
+        let runner = RecordingRunner(response: "connected to phone\n")
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner)
+        _ = try await client.connect(address: "phone")
+        #expect(runner.arguments == ["connect", "phone"])
+        _ = try await client.shell(serial: "USB", arguments: ["echo", "a'b;$(id)"])
+        #expect(runner.arguments == ["-s", "USB", "shell", "-T", "'echo' 'a'\\''b;$(id)'"])
+        let failure = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                    runner: RecordingRunner(response: "failed to connect to phone\n"))
+        do {
+            _ = try await failure.connect(address: "phone")
+            Issue.record("Zero exit status must not hide an ADB connection failure")
+        } catch { #expect(error is ADBError) }
+        do {
+            _ = try await client.connect(address: "-bad-option")
+            Issue.record("Option injection must be rejected")
+        } catch { #expect(error is ADBError) }
+    }
+
+    @Test func trackingEOFAndCommandFailureAreSurfaced() async throws {
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                  runner: RecordingRunner(data: frame("")))
+        var snapshots = 0
+        do {
+            for try await devices in client.trackDevices() {
+                snapshots += 1
+                #expect(devices.isEmpty)
+            }
+            Issue.record("Tracking EOF must be visible")
+        } catch { #expect(error as? ADBError == .trackingEnded) }
+        #expect(snapshots == 1)
+
+        do {
+            for try await _ in ADBProcessRunner().stream(ADBCommand(
+                executable: URL(fileURLWithPath: "/usr/bin/false"), arguments: []
+            )) {}
+            Issue.record("Nonzero exit must throw")
+        } catch {
+            guard case ADBError.commandFailed(let status, _) = error else { Issue.record("\(error)"); return }
+            #expect(status != 0)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func reconnectRetriesThenWaitsForChangedAdvertisement() async throws {
+        let recorder = RetryRecorder()
+        let reconnect = WirelessReconnect(connect: { address in
+            await recorder.connect(address)
+            throw ADBError.commandFailed(status: 1, message: "offline")
+        }, sleep: { delay in await recorder.sleep(delay) })
+        let service = WirelessService(name: "paired", kind: .connect)
+        await reconnect.setApprovedServiceIDs([service.id])
+        await reconnect.update([service])
+        var iterator = reconnect.events.makeAsyncIterator()
+        while let event = await iterator.next() {
+            if case .exhausted = event { break }
+        }
+        let delays = await recorder.delays
+        let count = await recorder.addresses.count
+        #expect(delays == [1, 2, 5, 15])
+        #expect(count == 5)
+        await reconnect.update([service, WirelessService(name: "stranger", kind: .connect)])
+        let unchanged = await recorder.addresses.count
+        #expect(unchanged == 5)
+        await reconnect.update([WirelessService(name: "paired", kind: .connect, revision: 1)])
+        while let event = await iterator.next() {
+            if case .exhausted = event { break }
+        }
+        let changed = await recorder.addresses.count
+        #expect(changed == 10)
+        await reconnect.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func reconnectSuccessStopsAndUnknownPairingServicesAreIgnored() async throws {
+        let recorder = RetryRecorder()
+        let reconnect = WirelessReconnect(connect: { address in await recorder.connect(address) },
+                                          sleep: { delay in await recorder.sleep(delay) })
+        let service = WirelessService(name: "paired", kind: .connect)
+        let pairing = WirelessService(name: "qr", kind: .pairing)
+        await reconnect.update([service, pairing])
+        let before = await recorder.addresses.count
+        #expect(before == 0)
+        await reconnect.setApprovedServiceIDs([service.id, pairing.id])
+        for await event in reconnect.events {
+            if case .connected = event { break }
+        }
+        let addresses = await recorder.addresses
+        let delays = await recorder.delays
+        #expect(addresses == [service.adbAddress])
+        #expect(delays.isEmpty)
+        await reconnect.stop()
+    }
+
+    @Test func allocatedPortIsValidated() async throws {
+        let runner = RecordingRunner(response: "43123\n")
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner)
+        #expect(try await client.forwardTCP(serial: "USB", remote: "localabstract:scrcpy") == 43123)
+        #expect(runner.arguments == ["-s", "USB", "forward", "--no-rebind", "tcp:0", "localabstract:scrcpy"])
+        let invalid = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                   runner: RecordingRunner(response: "0\n"))
+        await #expect(throws: ADBError.self) {
+            try await invalid.forwardTCP(serial: "USB", remote: "localabstract:scrcpy")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func ownedProcessLaunchStopAndRepeatedWait() async throws {
+        let process = try await ADBProcessRunner().launch(ADBCommand(
+            executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], timeout: nil
+        ))
+        try await process.stopAndWait()
+        try await process.stopAndWait()
+        await #expect(throws: CancellationError.self) { try await process.wait() }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func processTimeoutAndLaunchFailureAreExplicit() async throws {
+        let process = try await ADBProcessRunner().launch(ADBCommand(
+            executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], timeout: 0.02
+        ))
+        do {
+            try await process.wait()
+            Issue.record("Timeout must throw")
+        } catch { #expect(error as? ADBError == .timedOut) }
+        await #expect(throws: (any Error).self) {
+            try await ADBProcessRunner().launch(ADBCommand(
+                executable: URL(fileURLWithPath: "/no/such/adb"), arguments: []
+            ))
+        }
+    }
+
+    @Test func processDrainsStdoutAndStderrAndReportsRemoteFailure() async throws {
+        let process = try await ADBProcessRunner().launch(ADBCommand(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "printf hello; printf diagnostic >&2; exit 7"]
+        ))
+        var output = Data()
+        do {
+            for try await data in process.output { output.append(data) }
+            Issue.record("Exit 7 must fail")
+        } catch {
+            #expect(error as? ADBError == .commandFailed(status: 7, message: "diagnostic"))
+        }
+        #expect(String(decoding: output, as: UTF8.self) == "hello")
+        await #expect(throws: ADBError.self) { try await process.wait() }
+        await #expect(throws: ADBError.self) { try await process.stopAndWait() }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopEscalatesWhenChildIgnoresTermination() async throws {
+        let start = ContinuousClock.now
+        let process = try await ADBProcessRunner().launch(ADBCommand(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "trap '' TERM; printf ready; exec /bin/sleep 30"], timeout: nil
+        ))
+        var iterator = process.output.makeAsyncIterator()
+        let ready = try await iterator.next()
+        #expect(ready == Data("ready".utf8))
+        #expect(start.duration(to: .now) < .seconds(5))
+        let stop = ContinuousClock.now
+        try await process.stopAndWait()
+        #expect(stop.duration(to: .now) < .seconds(5))
+        await #expect(throws: CancellationError.self) { try await process.wait() }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func serviceRemovalCancelsRetrySleep() async throws {
+        let recorder = RetryRecorder()
+        let gate = SleepGate()
+        let reconnect = WirelessReconnect(connect: { address in
+            await recorder.connect(address)
+            throw ADBError.commandFailed(status: 1, message: "offline")
+        }, sleep: { _ in try await gate.sleep() })
+        let service = WirelessService(name: "paired", kind: .connect)
+        await reconnect.setApprovedServiceIDs([service.id])
+        await reconnect.update([service])
+        var events = gate.events.makeAsyncIterator()
+        #expect(await events.next() == "sleeping")
+        await reconnect.update([])
+        #expect(await events.next() == "cancelled")
+        #expect(await recorder.addresses.count == 1)
+        await reconnect.stop()
+    }
+
+    @Test func pairDisconnectPushAndFailureResponses() async throws {
+        let paired = RecordingRunner(response: "Successfully paired to phone [guid=abc]\n")
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: paired)
+        _ = try await client.pair(address: "phone:12345", code: "123456")
+        #expect(paired.arguments == ["pair", "phone:12345", "123456"])
+        try await client.push(serial: "USB", local: URL(fileURLWithPath: "/tmp/server file"), remote: "/data/local/tmp/server")
+        #expect(paired.arguments == ["-s", "USB", "push", "/tmp/server file", "/data/local/tmp/server"])
+        let disconnected = RecordingRunner(response: "disconnected phone:12345\n")
+        let disconnectClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: disconnected)
+        _ = try await disconnectClient.disconnect(address: "phone:12345")
+        #expect(disconnected.arguments == ["disconnect", "phone:12345"])
+
+        let failed = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                  runner: RecordingRunner(response: "Failed: Wrong password or connection was dropped.\n"))
+        await #expect(throws: ADBError.self) { try await failed.pair(address: "phone:12345", code: "123456") }
+        await #expect(throws: ADBError.self) { try await failed.disconnect(address: "phone:12345") }
+    }
+
+    @Test func invalidTimeoutDoesNotLaunch() async throws {
+        await #expect(throws: ADBError.self) {
+            try await ADBProcessRunner().launch(ADBCommand(
+                executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], timeout: .nan
+            ))
+        }
+    }
+}
+
+private final class RecordingRunner: ADBCommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedArguments: [String] = []
+    private let data: Data
+    var arguments: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedArguments
+    }
+    init(response: String) { data = Data(response.utf8) }
+    init(data: Data) { self.data = data }
+    func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
+        lock.lock()
+        storedArguments = command.arguments
+        lock.unlock()
+        return AsyncThrowingStream { continuation in
+            continuation.yield(data)
+            continuation.finish()
+        }
+    }
+}
+
+private actor RetryRecorder {
+    var delays: [UInt64] = []
+    var addresses: [String] = []
+    func connect(_ address: String) { addresses.append(address) }
+    func sleep(_ delay: UInt64) { delays.append(delay) }
+}
+
+private final class SleepGate: Sendable {
+    let events: AsyncStream<String>
+    private let continuation: AsyncStream<String>.Continuation
+
+    init() {
+        let stream = AsyncStream<String>.makeStream()
+        events = stream.stream
+        continuation = stream.continuation
+    }
+
+    func sleep() async throws {
+        continuation.yield("sleeping")
+        do { try await Task.sleep(nanoseconds: 60_000_000_000) }
+        catch {
+            continuation.yield("cancelled")
+            throw error
+        }
+    }
+}
