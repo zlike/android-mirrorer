@@ -10,11 +10,13 @@ remain disabled until their ADB and scrcpy adapters are integrated.
 ```sh
 swift build
 swift test
+sh scripts/build-app.sh
 ```
 
-`project.yml` is the XcodeGen project definition for producing a normal `.app`
-bundle. It requires XcodeGen and Xcode; generate the project with
-`xcodegen generate`, then build the `AndroidMirrorerApp` scheme in Xcode.
+The script creates an ad-hoc-signed local `.app` under `.build/`; it is not
+notarized for distribution. `project.yml` also defines an XcodeGen project;
+with XcodeGen and Xcode installed, run `xcodegen generate` and build the
+`AndroidMirrorerApp` scheme in Xcode.
 
 Wireless discovery uses Bonjour service declarations for Android Wireless
 Debugging. Pairing still requires the user to enable Wireless Debugging on the
