@@ -41,12 +41,11 @@ panel hides until the pairing attempt finishes; do not share pairing codes or
 QR images. If the phone does not connect automatically after pairing, choose
 **Pair…** and select its advertised connection or enter the separate connection
 IP:port. **Pair…** also supports pairing by code. Explicitly enroll one connected
-transport in the panel and choose
-**Mirror**. When the enrolled phone becomes ready after the app starts and its
-identity has been verified or confirmed, the mirror panel opens and mirroring
-starts automatically. Phones already connected when tracking starts do not start
-automatically; choose **Mirror**. After a tracking interruption, the first
-recovered device snapshot is also treated as a baseline.
+transport in the panel. When the enrolled phone is ready and its identity has
+been verified or confirmed, the mirror panel opens and mirroring starts
+automatically, including when it is already connected at app launch. After a
+tracking interruption, the first recovered device snapshot is treated as a
+baseline.
 
 To use a different phone or transport, choose **Forget…**, confirm,
 then enroll the replacement. Forgetting stops the stream and removes app-owned
@@ -124,8 +123,8 @@ UHID availability and virtual-display routing vary by Android version.
 Closing an unpinned panel stops a stream after ten seconds. Closing a pinned
 window stops it immediately. Stop or closing the panel pauses automatic
 mirroring for the rest of the app run until you explicitly choose **Mirror**;
-reconnecting alone does not resume it. A new app run clears the pause but does
-not automatically mirror phones already connected at launch. Automatic
+reconnecting alone does not resume it. A new app run clears the pause and may
+automatically mirror an eligible phone already connected at launch. Automatic
 mirroring can show screen content, notifications and audio from personal or
 work contexts on the Mac; the panel and status icon indicate capture but do not
 isolate work profiles. Capture, networking and screen wake can increase phone

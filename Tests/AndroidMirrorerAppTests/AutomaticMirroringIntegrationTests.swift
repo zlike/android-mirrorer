@@ -58,6 +58,82 @@ import Testing
     #expect(starts == 3)
 }
 
+@MainActor @Test(arguments: [false, true])
+func alreadyConnectedDeviceStartsAfterVerification(failedBeforeFirstSnapshot: Bool) async throws {
+    let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let phone = try DeviceTrackParser.parseSnapshot("phone device\n")
+    let first = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" })
+    first.updateDevices(phone)
+    first.enrollDevice("phone")
+    for _ in 0..<100 { await Task.yield() }
+    #expect(first.isEligible("phone"))
+
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" })
+    var events: [String] = []
+    let controller = AutomaticMirroringController(
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
+        isBusy: { false },
+        openPanel: { events.append("panel") }, start: { events.append("start") }
+    )
+    model.onDevicesChanged = { devices in
+        controller.update(readySerials: Set(devices.filter(\.isReady).map(\.serial)))
+    }
+    model.onTrackingEnded = { controller.resetTracking() }
+    if failedBeforeFirstSnapshot {
+        model.clearDevicesAfterTrackingLoss()
+    }
+    model.updateDevices(phone)
+    #expect(events.isEmpty)
+    for _ in 0..<100 { await Task.yield() }
+    #expect(model.isEligible("phone"))
+    controller.reevaluate()
+    #expect(events == ["panel", "start"])
+    model.updateDevices(phone)
+    controller.reevaluate()
+    #expect(events == ["panel", "start"])
+}
+
+@MainActor @Test func alreadyConnectedUnverifiedDeviceRequiresConfirmation() async throws {
+    let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let phone = try DeviceTrackParser.parseSnapshot("phone device\n")
+    let first = MirrorerViewModel(defaults: defaults, identity: { _ in
+        throw ADBError.invalidInput("unavailable")
+    })
+    first.updateDevices(phone)
+    first.enrollDevice("phone")
+    for _ in 0..<100 { await Task.yield() }
+    first.confirmUnverifiedDevice()
+    #expect(first.isEligible("phone"))
+
+    let model = MirrorerViewModel(defaults: defaults)
+    var starts = 0
+    let controller = AutomaticMirroringController(
+        eligibleSerial: {
+            guard let serial = model.selectedDeviceSerial, model.status == .connectedIdle,
+                  model.isEligible(serial) else { return nil }
+            return serial
+        },
+        isBusy: { false }, openPanel: {}, start: { starts += 1 }
+    )
+    model.onDevicesChanged = { devices in
+        controller.update(readySerials: Set(devices.filter(\.isReady).map(\.serial)))
+    }
+    model.updateDevices(phone)
+    #expect(model.unverifiedCandidate == "phone")
+    #expect(starts == 0)
+    model.confirmUnverifiedDevice()
+    controller.reevaluate()
+    #expect(starts == 1)
+}
+
 @MainActor @Test func deviceTrackingWaitsForEnrollmentAfterAuthorization() async throws {
     let suite = "AutomaticMirroringTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))

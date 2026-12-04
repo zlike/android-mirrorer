@@ -548,7 +548,9 @@ final class MirrorerViewModel: ObservableObject {
             deviceMessage = "Another transport is connected. Forget the enrolled device to use it."
         }
         refreshSelectedDevice()
-        onDevicesChanged?(devices)
+        if isSnapshot {
+            onDevicesChanged?(devices)
+        }
         startInlinePairingIfNeeded()
     }
 
