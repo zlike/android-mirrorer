@@ -12,8 +12,11 @@ public struct WirelessService: Hashable, Sendable {
     public let domain: String
     public let revision: UInt64
     public var id: String { "\(name).\(kind.rawValue).\(domain)" }
-    /// ADB resolves this name through its own mDNS backend; it is not a DNS hostname.
-    public var adbAddress: String { "\(name).\(kind.rawValue)" }
+    /// Pairing lookup requires the bare instance; connect lookup also accepts the type.
+    /// ADB resolves these through its own mDNS backend, not ordinary DNS.
+    public var adbAddress: String {
+        kind == .pairing ? name : "\(name).\(kind.rawValue)"
+    }
 
     public init(name: String, kind: WirelessServiceKind, domain: String = "local.", revision: UInt64 = 0) {
         self.name = name

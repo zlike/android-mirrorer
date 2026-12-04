@@ -34,6 +34,12 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   phone's explicit connection IP:port. Service-name resolution is delegated to
   ADB's mDNS backend. ADB's cache may lag NWBrowser; command failures stay visible.
   Pairing success does not imply the connection service has appeared yet.
+  Some ADB versions mask a server-side pairing failure as
+  `protocol fault (couldn't read status message)`: `pair_service` sends `FAIL`
+  where the CLI's `adb_query` expects a hex length. ADBKit preserves that error and
+  explains the lost detail instead of inventing a cause. The underlying reason
+  cannot be recovered from CLI output; verify the live pairing endpoint before
+  a user-initiated retry. There is no automatic pairing retry.
 - Feed complete discovery service snapshots to `WirelessReconnect.update`.
   Set `setApprovedServiceIDs` only for connection services the user has paired or
   explicitly approved. The caller owns persistence and mapping approved device
@@ -51,8 +57,9 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   Selection never disconnects the warm Wi-Fi transport. The app owns switching
   scrcpy sessions when the selected transport changes.
 - `shell(serial:arguments:)` takes literal arguments, not shell script fragments.
-  It quotes for the remote shell; no host shell is used. Pairing secrets appear
-  in ADB process arguments: never log commands, QR payloads or pairing codes.
+  It quotes for the remote shell; no host shell is used. Pairing passwords are
+  passed to `adb pair HOST` through a bounded stdin pipe, not argv, and redacted
+  from pairing output/errors. Never log stdin, QR payloads or pairing codes.
 - For scrcpy, `forwardTCP(serial:remote:)` requests `tcp:0` and returns a validated
   `UInt16` port; `removeForward(serial:local:)` tears it down. `launchShell(serial:arguments:)`
   returns an `ADBRunningProcess` after successful local process launch without
@@ -91,6 +98,10 @@ device validation; unit tests do not establish those properties.
 - [AOSP socket resolution](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/socket_spec.cpp)
   and [pairing client](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/adb_wifi.cpp):
   mDNS service-name resolution for connect and pair.
+- [Bonjour pairing lookup](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/mdnsresponder_client.cpp)
+  and [Openscreen pairing lookup](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/transport_mdns.cpp):
+  pass the bare pairing instance, not a service-type-qualified name. Both backends
+  fail to resolve the qualified pairing form even though connect accepts it.
 - [ADB manual](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md):
   command syntax, `ADB_MDNS_AUTO_CONNECT`, and libusb's omission of `usb:` metadata.
 - [Apple NWBrowser](https://developer.apple.com/documentation/network/nwbrowser):

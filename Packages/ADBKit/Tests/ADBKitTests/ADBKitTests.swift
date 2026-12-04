@@ -40,6 +40,8 @@ import Testing
         #expect(qr.payload == "WIFI:T:ADB;S:studio-test;P:0123456789;;")
         #expect(qr.matches(WirelessService(name: qr.serviceName, kind: .pairing)))
         #expect(!qr.matches(WirelessService(name: qr.serviceName, kind: .connect)))
+        #expect(WirelessService(name: qr.serviceName, kind: .pairing).adbAddress == qr.serviceName)
+        #expect(WirelessService(name: qr.serviceName, kind: .connect).adbAddress == "\(qr.serviceName)._adb-tls-connect._tcp")
         #expect(throws: ADBError.self) { try QRPairing(serviceName: "studio-x;P:injected", password: "0123456789") }
         #expect(throws: ADBError.self) { try QRPairing(serviceName: "studio-x", password: "short") }
         let generated = QRPairing.generate()
@@ -242,10 +244,11 @@ import Testing
     }
 
     @Test func pairDisconnectPushAndFailureResponses() async throws {
-        let paired = RecordingRunner(response: "Successfully paired to phone [guid=abc]\n")
+        let paired = RecordingRunner(response: "Enter pairing code: Successfully paired to phone [guid=abc]\n")
         let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: paired)
         _ = try await client.pair(address: "phone:12345", code: "123456")
-        #expect(paired.arguments == ["pair", "phone:12345", "123456"])
+        #expect(paired.arguments == ["pair", "phone:12345"])
+        #expect(paired.standardInput == Data("123456\n".utf8))
         try await client.push(serial: "USB", local: URL(fileURLWithPath: "/tmp/server file"), remote: "/data/local/tmp/server")
         #expect(paired.arguments == ["-s", "USB", "push", "/tmp/server file", "/data/local/tmp/server"])
         let disconnected = RecordingRunner(response: "disconnected phone:12345\n")
@@ -266,26 +269,92 @@ import Testing
             ))
         }
     }
+
+    @Test func pairingResponseDoesNotExposeSecret() async throws {
+        let failure = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                    runner: RecordingRunner(response: "Failed: synthetic-secret\n"))
+        do {
+            _ = try await failure.pair(address: "studio-synthetic", code: "synthetic-secret")
+            Issue.record("Pairing must fail")
+        } catch {
+            #expect(!error.localizedDescription.contains("synthetic-secret"))
+            #expect(error.localizedDescription.contains("[redacted]"))
+        }
+        let processFailure = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                          runner: PairingFailureRunner())
+        do {
+            _ = try await processFailure.pair(address: "studio-synthetic", code: "synthetic-secret")
+            Issue.record("Pairing process must fail")
+        } catch {
+            #expect(!error.localizedDescription.contains("synthetic-secret"))
+            #expect(error.localizedDescription.contains("[redacted]"))
+        }
+    }
+
+    @Test func processInputIsAvailableAndEndsAtEOF() async throws {
+        let process = try await ADBProcessRunner().launch(ADBCommand(
+            executable: URL(fileURLWithPath: "/bin/cat"), arguments: [],
+            standardInput: Data("synthetic-input\n".utf8)
+        ))
+        var received = Data()
+        for try await chunk in process.output { received.append(chunk) }
+        try await process.wait()
+        #expect(received == Data("synthetic-input\n".utf8))
+        await #expect(throws: ADBError.self) {
+            try await ADBProcessRunner().launch(ADBCommand(
+                executable: URL(fileURLWithPath: "/bin/cat"), arguments: [], standardInput: Data(count: 4097)
+            ))
+        }
+    }
+
+    @Test func pairingProtocolFaultPreservesEvidenceAndExplainsMissingDetail() async throws {
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                  runner: PairingFailureRunner(message: "protocol fault (couldn't read status message)"))
+        do {
+            _ = try await client.pair(address: "studio-synthetic", code: "synthetic-secret")
+            Issue.record("Protocol fault must fail pairing")
+        } catch {
+            #expect(error.localizedDescription.contains("couldn't read status message"))
+            #expect(error.localizedDescription.contains("did not expose the underlying pairing failure"))
+            #expect(!error.localizedDescription.contains("synthetic-secret"))
+        }
+    }
 }
 
 private final class RecordingRunner: ADBCommandRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var storedArguments: [String] = []
+    private var storedInput: Data?
     private let data: Data
     var arguments: [String] {
         lock.lock()
         defer { lock.unlock() }
         return storedArguments
     }
+    var standardInput: Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedInput
+    }
     init(response: String) { data = Data(response.utf8) }
     init(data: Data) { self.data = data }
     func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
         lock.lock()
         storedArguments = command.arguments
+        storedInput = command.standardInput
         lock.unlock()
         return AsyncThrowingStream { continuation in
             continuation.yield(data)
             continuation.finish()
+        }
+    }
+}
+
+private struct PairingFailureRunner: ADBCommandRunning {
+    var message = "Failed: synthetic-secret"
+    func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.finish(throwing: ADBError.commandFailed(status: 1, message: message))
         }
     }
 }

@@ -5,11 +5,14 @@ public struct ADBCommand: Sendable {
     public let executable: URL
     public let arguments: [String]
     public let timeout: TimeInterval?
+    /// Short input (at most 4096 bytes), never logged or placed in process arguments.
+    public let standardInput: Data?
 
-    public init(executable: URL, arguments: [String], timeout: TimeInterval? = 30) {
+    public init(executable: URL, arguments: [String], timeout: TimeInterval? = 30, standardInput: Data? = nil) {
         self.executable = executable
         self.arguments = arguments
         self.timeout = timeout
+        self.standardInput = standardInput
     }
 }
 
@@ -165,11 +168,33 @@ private final class ProcessExecution: @unchecked Sendable {
         }
         let output = Pipe()
         let errors = Pipe()
+        let input: Pipe?
+        if let data = command.standardInput {
+            guard data.count <= 4096 else {
+                let error = ADBError.invalidInput("ADB command input exceeds 4096 bytes.")
+                onLaunch(.failure(error))
+                finish(.failure(error))
+                return
+            }
+            input = Pipe()
+            do {
+                // This bounded prefill fits in a pipe before launch, avoiding a writer
+                // thread, SIGPIPE after child exit, and a secret-bearing temporary file.
+                try input?.fileHandleForWriting.write(contentsOf: data)
+                try input?.fileHandleForWriting.close()
+            } catch {
+                onLaunch(.failure(error))
+                finish(.failure(error))
+                return
+            }
+        } else {
+            input = nil
+        }
         process.executableURL = command.executable
         process.arguments = command.arguments
         process.standardOutput = output
         process.standardError = errors
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = input?.fileHandleForReading ?? FileHandle.nullDevice
         lock.lock()
         if cancelled {
             lock.unlock()
