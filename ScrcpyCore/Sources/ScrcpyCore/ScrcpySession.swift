@@ -31,9 +31,29 @@ public struct ScrcpyProfile: Sendable {
     public let audioCodec: ScrcpyCodec
     public let videoCodecOptions: String?
 
-    public static let wifiCrisp = ScrcpyProfile(videoBitRate: 10_000_000, maxFPS: 120, videoCodec: .h265, audioCodec: .opus, videoCodecOptions: "i-frame-interval:int=10,max-bframes:int=0")
-    public static let wifiSmooth = ScrcpyProfile(videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h265, audioCodec: .opus, videoCodecOptions: nil)
-    public static let usbHighPerformance = ScrcpyProfile(videoBitRate: 20_000_000, maxFPS: 120, videoCodec: .h265, audioCodec: .raw, videoCodecOptions: nil)
+    public init(videoBitRate: UInt32, maxFPS: UInt16, videoCodec: ScrcpyCodec,
+                audioCodec: ScrcpyCodec, videoCodecOptions: String? = nil) throws {
+        guard videoBitRate > 0, maxFPS > 0,
+              [.h264, .h265, .av1].contains(videoCodec),
+              [.opus, .aac, .flac, .raw].contains(audioCodec) else {
+            throw ScrcpySessionError.invalidConfiguration
+        }
+        self.init(videoBitRate: videoBitRate, maxFPS: maxFPS, videoCodec: videoCodec,
+                  audioCodec: audioCodec, videoCodecOptions: videoCodecOptions, validated: ())
+    }
+
+    private init(videoBitRate: UInt32, maxFPS: UInt16, videoCodec: ScrcpyCodec,
+                 audioCodec: ScrcpyCodec, videoCodecOptions: String?, validated: Void) {
+        self.videoBitRate = videoBitRate
+        self.maxFPS = maxFPS
+        self.videoCodec = videoCodec
+        self.audioCodec = audioCodec
+        self.videoCodecOptions = videoCodecOptions
+    }
+
+    public static let wifiCrisp = ScrcpyProfile(videoBitRate: 10_000_000, maxFPS: 120, videoCodec: .h265, audioCodec: .opus, videoCodecOptions: "i-frame-interval:int=10,max-bframes:int=0", validated: ())
+    public static let wifiSmooth = ScrcpyProfile(videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h265, audioCodec: .opus, videoCodecOptions: nil, validated: ())
+    public static let usbHighPerformance = ScrcpyProfile(videoBitRate: 20_000_000, maxFPS: 120, videoCodec: .h265, audioCodec: .raw, videoCodecOptions: nil, validated: ())
 }
 
 public struct ScrcpyConfiguration: Sendable {
