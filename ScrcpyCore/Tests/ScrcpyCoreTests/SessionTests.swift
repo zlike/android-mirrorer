@@ -25,8 +25,10 @@ final class SessionTests: XCTestCase {
         let session = ScrcpySession(adb: adb, sockets: factory, serverURL: url, scid: 42,
                                     expectedDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         _ = try await session.start()
-        XCTAssertTrue(first.closed)
-        XCTAssertEqual(factory.ports.count, 4)
+        let firstClosed = await first.closed
+        let ports = await factory.ports
+        XCTAssertTrue(firstClosed)
+        XCTAssertEqual(ports.count, 4)
         try await session.stop()
     }
 
@@ -42,14 +44,21 @@ final class SessionTests: XCTestCase {
                                     expectedDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         let streams = try await session.start()
         XCTAssertEqual(streams.deviceName, "Pixel")
-        XCTAssertEqual(factory.ports, [2345, 2345, 2345])
-        XCTAssertEqual(adb.socketName, "scrcpy_0000002a")
-        XCTAssertTrue(adb.arguments.contains("new_display=900x1950/360"))
-        XCTAssertTrue(adb.arguments.contains("stay_awake=false"))
-        XCTAssertTrue(adb.arguments.contains("cleanup=true"))
+        let ports = await factory.ports
+        let socketName = await adb.socketName
+        let arguments = await adb.arguments
+        XCTAssertEqual(ports, [2345, 2345, 2345])
+        XCTAssertEqual(socketName, "scrcpy_0000002a")
+        XCTAssertTrue(arguments.contains("new_display=900x1950/360"))
+        XCTAssertTrue(arguments.contains("stay_awake=false"))
+        XCTAssertTrue(arguments.contains("cleanup=true"))
         try await session.stop()
-        XCTAssertTrue(video.closed && audio.closed && control.closed)
-        XCTAssertEqual(adb.events, ["push", "forward", "launch", "stop", "removeForward", "removeFile"])
+        let videoClosed = await video.closed
+        let audioClosed = await audio.closed
+        let controlClosed = await control.closed
+        let events = await adb.events
+        XCTAssertTrue(videoClosed && audioClosed && controlClosed)
+        XCTAssertEqual(events, ["push", "forward", "launch", "stop", "removeForward", "removeFile"])
     }
 
     func testCustomProfileLaunchArguments() async throws {
@@ -64,10 +73,11 @@ final class SessionTests: XCTestCase {
         var config = ScrcpyConfiguration()
         config.profile = try ScrcpyProfile(videoBitRate: 4_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw)
         _ = try await session.start(configuration: config)
-        XCTAssertTrue(adb.arguments.contains("video_codec=h264"))
-        XCTAssertTrue(adb.arguments.contains("audio_codec=raw"))
-        XCTAssertTrue(adb.arguments.contains("video_bit_rate=4000000"))
-        XCTAssertTrue(adb.arguments.contains("max_fps=60"))
+        let arguments = await adb.arguments
+        XCTAssertTrue(arguments.contains("video_codec=h264"))
+        XCTAssertTrue(arguments.contains("audio_codec=raw"))
+        XCTAssertTrue(arguments.contains("video_bit_rate=4000000"))
+        XCTAssertTrue(arguments.contains("max_fps=60"))
         try await session.stop()
     }
 
@@ -76,7 +86,7 @@ final class SessionTests: XCTestCase {
         try Data().write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let adb = FakeADB()
-        adb.failRemoveForwardOnce = true
+        await adb.failNextRemoveForward()
         let factory = FakeFactory([TestSocket(Data([1]))])
         let session = ScrcpySession(adb: adb, sockets: factory, serverURL: url, scid: 1,
                                     expectedDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -88,11 +98,12 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(cleanup.count, 1)
         }
         try await session.stop()
-        XCTAssertEqual(adb.events, ["push", "forward", "launch", "stop", "removeForward", "removeFile", "removeForward"])
+        let events = await adb.events
+        XCTAssertEqual(events, ["push", "forward", "launch", "stop", "removeForward", "removeFile", "removeForward"])
     }
 }
 
-private final class FakeFactory: ScrcpySocketFactory {
+private actor FakeFactory: ScrcpySocketFactory {
     var sockets: [TestSocket]
     var ports: [UInt16] = []
     init(_ sockets: [TestSocket]) { self.sockets = sockets }
@@ -102,12 +113,13 @@ private final class FakeFactory: ScrcpySocketFactory {
     }
 }
 
-private final class FakeADB: ScrcpyADBTransport, ScrcpyServerProcess {
+private actor FakeADB: ScrcpyADBTransport, ScrcpyServerProcess {
     enum Failure: Error { case expected }
     var events: [String] = []
     var socketName = ""
     var arguments: [String] = []
     var failRemoveForwardOnce = false
+    func failNextRemoveForward() { failRemoveForwardOnce = true }
     func push(local: URL, remote: String) async throws { events.append("push") }
     func forward(abstractSocket: String) async throws -> UInt16 {
         events.append("forward"); socketName = abstractSocket; return 2345

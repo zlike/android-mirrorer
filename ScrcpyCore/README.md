@@ -20,8 +20,12 @@ Call `start()`, then read the video header and audio codec from their respective
 readers. `readPacket()` preserves configuration payloads and exposes frame
 timestamps in microseconds and keyframe flags. Audio may report disabled or
 failed instead of a codec. Serialize control messages with `ControlProtocol`
-and send them through the returned control socket. A single consumer must read
-each socket in order. Call `stop()` on disconnect or shutdown; retain the
+and send them through the returned control socket. Readers and transport
+interfaces are safe to cross actor boundaries. Each `PacketReader` rejects
+overlapping read operations, including across header and payload; attach only
+one reader per socket and do not read that socket directly. Custom transports
+must satisfy their `Sendable` contracts, and socket `close()` is asynchronous.
+Call `stop()` on disconnect or shutdown; retain the
 session until teardown completes. The host owns decode, input mapping, app
 lifecycle, device-message reads and recovery after disconnection.
 

@@ -15,9 +15,10 @@ public struct NetworkSocketFactory: ScrcpySocketFactory {
     }
 }
 
-private final class NetworkSocket: ScrcpySocket {
+private actor NetworkSocket: ScrcpySocket {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "ScrcpyCore.socket")
+    private var receiving = false
     init(_ connection: NWConnection) { self.connection = connection }
 
     func start() async throws {
@@ -40,7 +41,10 @@ private final class NetworkSocket: ScrcpySocket {
     }
 
     func receive(maximum: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        guard !receiving else { throw ScrcpyProtocolError.concurrentRead }
+        receiving = true
+        defer { receiving = false }
+        return try await withCheckedThrowingContinuation { continuation in
             connection.receive(minimumIncompleteLength: 1, maximumLength: maximum) { data, _, _, error in
                 if let error { continuation.resume(throwing: error) }
                 else { continuation.resume(returning: data ?? Data()) }
@@ -59,6 +63,7 @@ private final class NetworkSocket: ScrcpySocket {
     func close() { connection.cancel() }
 }
 
+// The lock protects the one-shot continuation across Network callbacks.
 private final class ConnectionCompletion: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?

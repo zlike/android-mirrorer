@@ -2,6 +2,22 @@ import XCTest
 @testable import ScrcpyCore
 
 final class ProtocolTests: XCTestCase {
+    func testConcurrentReaderIsRejectedUntilFirstReadFinishes() async throws {
+        let socket = SuspendedSocket()
+        let reader = PacketReader(socket: socket)
+        let first = Task { try await reader.readExactly(1) }
+        await socket.waitUntilReceiving()
+        do {
+            _ = try await reader.readExactly(1)
+            XCTFail("Expected overlapping read to fail")
+        } catch {
+            XCTAssertEqual(error as? ScrcpyProtocolError, .concurrentRead)
+        }
+        await socket.completeReceive()
+        let data = try await first.value
+        XCTAssertEqual(data, Data([42]))
+    }
+
     func testFragmentedHeadersAndPackets() async throws {
         var wire = Data([0])
         wire.append(Data("Pixel".utf8)); wire.append(Data(repeating: 0, count: 59))
@@ -59,7 +75,7 @@ final class ProtocolTests: XCTestCase {
     }
 }
 
-final class TestSocket: ScrcpySocket {
+actor TestSocket: ScrcpySocket {
     var data: Data
     let chunk: Int
     var closed = false
@@ -69,5 +85,31 @@ final class TestSocket: ScrcpySocket {
         let part = Data(data.prefix(count)); data.removeFirst(count); return part
     }
     func send(_ data: Data) async throws {}
-    func close() { closed = true }
+    func close() async { closed = true }
+}
+
+private actor SuspendedSocket: ScrcpySocket {
+    private var started = false
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var receiver: CheckedContinuation<Data, Error>?
+
+    func waitUntilReceiving() async {
+        if started { return }
+        await withCheckedContinuation { startedWaiter = $0 }
+    }
+    func receive(maximum: Int) async throws -> Data {
+        started = true
+        startedWaiter?.resume()
+        startedWaiter = nil
+        return try await withCheckedThrowingContinuation { receiver = $0 }
+    }
+    func completeReceive() {
+        receiver?.resume(returning: Data([42]))
+        receiver = nil
+    }
+    func send(_ data: Data) async throws {}
+    func close() async {
+        receiver?.resume(throwing: ScrcpyProtocolError.unexpectedEOF)
+        receiver = nil
+    }
 }
