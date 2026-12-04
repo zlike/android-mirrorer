@@ -35,11 +35,13 @@ private struct FailedPairRunner: ADBCommandRunning {
     } catch {
         try logger.record(.qrPairFailed, error: error, elapsed: 0.125)
     }
+    try logger.record(.qrPairFailed, error: PairingEndpointError.nativeResolutionFailed(code: -65537))
     let text = try String(contentsOf: url, encoding: .utf8)
     #expect(text.contains("event=pairing.qr.cache_lookup.started"))
     #expect(text.contains("event=pairing.qr.cache_endpoint.ready"))
     #expect(text.contains("event=pairing.qr.handshake.failed"))
     #expect(text.contains("event=pairing.qr.failed error=adb_protocol_fault elapsed_ms=125"))
+    #expect(text.contains("event=pairing.qr.failed error=pairing_dns_failed"))
     #expect(!text.contains("secret-code"))
     #expect(!text.contains("192.0.2.1"))
     #expect(!text.contains("private-device"))

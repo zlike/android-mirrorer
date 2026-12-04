@@ -20,6 +20,10 @@ final class DiagnosticLog {
         case qrCacheLookupStarted = "pairing.qr.cache_lookup.started"
         case qrCacheLookupFailed = "pairing.qr.cache_lookup.failed"
         case qrCacheEndpointReady = "pairing.qr.cache_endpoint.ready"
+        case qrCacheMiss = "pairing.qr.cache.miss"
+        case qrNativeResolutionStarted = "pairing.qr.native_resolution.started"
+        case qrNativeResolutionFailed = "pairing.qr.native_resolution.failed"
+        case qrNativeEndpointReady = "pairing.qr.native_endpoint.ready"
         case qrHandshakeStarted = "pairing.qr.handshake.started"
         case qrHandshakeFailed = "pairing.qr.handshake.failed"
         case qrPaired = "pairing.qr.handshake.paired"
@@ -53,6 +57,10 @@ final class DiagnosticLog {
             case .cacheLookupStarted: self = .qrCacheLookupStarted
             case .cacheLookupFailed: self = .qrCacheLookupFailed
             case .cacheEndpointReady: self = .qrCacheEndpointReady
+            case .cacheMiss: self = .qrCacheMiss
+            case .nativeResolutionStarted: self = .qrNativeResolutionStarted
+            case .nativeResolutionFailed: self = .qrNativeResolutionFailed
+            case .nativeEndpointReady: self = .qrNativeEndpointReady
             case .handshakeStarted: self = .qrHandshakeStarted
             case .handshakeFailed: self = .qrHandshakeFailed
             case .paired: self = .qrPaired
@@ -108,6 +116,16 @@ final class DiagnosticLog {
 
     private static func errorCategory(_ error: Error) -> String {
         if error is CancellationError { return "cancelled" }
+        if let error = error as? PairingEndpointError {
+            switch error {
+            case .unusableADBEndpoint: return "pairing_cache_unusable"
+            case .ambiguousADBEndpoint: return "pairing_cache_ambiguous"
+            case .nativeResolutionTimedOut: return "pairing_dns_timeout"
+            case .nativeResolutionFailed: return "pairing_dns_failed"
+            case .nativeNoIPv4Address: return "pairing_no_ipv4"
+            case .nativeAmbiguousAddress: return "pairing_ipv4_ambiguous"
+            }
+        }
         if let error = error as? ScrcpySessionError {
             switch error {
             case .invalidState: return "scrcpy_invalid_state"

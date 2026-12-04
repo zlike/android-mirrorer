@@ -391,6 +391,17 @@ import dnssd
         }
         #expect(ambiguous.commands == [["mdns", "services"]])
         #expect(noFallback.calls == 0)
+        let handshakeClient = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                           runner: PairingCacheRunner(failHandshake: true))
+        let handshakeStages = PairingStages()
+        await #expect(throws: ADBError.self) {
+            try await handshakeClient.pair(service: service, code: "synthetic-only") { stage in
+                await handshakeStages.append(stage)
+            }
+        }
+        #expect(await handshakeStages.values == [
+            .cacheLookupStarted, .cacheEndpointReady, .handshakeStarted, .handshakeFailed
+        ])
     }
 
     /// Registers a synthetic local-only service and A record on this Mac; nothing is multicast.
