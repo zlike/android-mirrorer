@@ -34,11 +34,14 @@ are present; it does not yet switch an active stream automatically between them.
 
 Only enable Developer options and Wireless Debugging on a device you are
 authorized to debug and where organizational policy permits it. Alternatively,
-enable USB debugging and accept the device's authorization prompt. In the app,
-choose **Pair…**, scan its QR code using the phone's Wireless Debugging pairing
-screen, or enter the pairing address and code locally. Choose the advertised
-connection or enter the separate connection IP:port. Do not share pairing codes
-or QR images. Select the connected device and choose **Mirror**.
+enable USB debugging and accept the device's authorization prompt. Open the
+menu-bar panel to see a pairing QR when no device is connected. Scan it using
+the phone's Wireless Debugging QR pairing screen. The QR stays in memory across
+panel hides until the pairing attempt finishes; do not share pairing codes or
+QR images. If the phone does not connect automatically after pairing, choose
+**Pair…** and select its advertised connection or enter the separate connection
+IP:port. **Pair…** also supports pairing by code. Select the connected device
+and choose **Mirror**.
 When the reconnect checkbox is enabled, explicitly connecting to an advertised
 Wi-Fi service remembers its ID and retries that approved service as it appears
 while the app runs. Use **Forget remembered Wi-Fi services** to revoke this

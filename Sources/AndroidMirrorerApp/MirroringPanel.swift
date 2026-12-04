@@ -124,6 +124,30 @@ struct MirroringPanel: View {
         Group {
             if let videoView = viewModel.videoView {
                 VideoSurface(view: videoView)
+            } else if viewModel.status == .disconnected && viewModel.hasDeviceSnapshot && !viewModel.isStarting {
+                VStack(spacing: 8) {
+                    if let qr = viewModel.pairingQR {
+                        PairingQRCodeView(qr: qr)
+                        Text(viewModel.pairingBusy
+                             ? "Pairing…"
+                             : "On your phone, open Wireless Debugging and choose Pair device with QR code.")
+                            .font(.system(size: 12))
+                            .multilineTextAlignment(.center)
+                    } else if !viewModel.pairingStatus.isEmpty {
+                        Text(viewModel.pairingStatus).font(.system(size: 12))
+                        if viewModel.pairingAttemptFinished {
+                            Button("New QR code") { viewModel.newPairingQR() }
+                        }
+                    }
+                    if !viewModel.wirelessStatus.isEmpty {
+                        Text(viewModel.wirelessStatus).font(.caption)
+                        Button("Retry wireless discovery") { viewModel.startWirelessDiscovery() }
+                            .font(.caption)
+                    }
+                }
+                .padding(8)
+            } else if viewModel.status == .disconnected && !viewModel.hasDeviceSnapshot {
+                Text("Looking for Android devices…")
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: viewModel.status.symbolName)

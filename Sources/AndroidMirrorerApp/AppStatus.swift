@@ -54,6 +54,14 @@ final class MirrorerViewModel: ObservableObject {
     @Published var wirelessServices: [WirelessService] = []
     @Published var wirelessStatus = ""
     @Published var diagnosticWarning = ""
+    @Published private(set) var hasDeviceSnapshot = false
+    @Published private(set) var pairingQR: QRPairing?
+    @Published private(set) var pairingStatus = ""
+    @Published private(set) var pairingBusy = false
+    @Published private(set) var pairingAttemptFinished = false
+    private var pairingGeneration = 0
+    private var panelVisible = false
+    private var pairingSheetVisible = false
     weak var coordinator: StreamCoordinator?
     private(set) var adbClient: ADBClient?
     private var trackingTask: Task<Void, Never>?
@@ -65,15 +73,25 @@ final class MirrorerViewModel: ObservableObject {
     private var reconnect: WirelessReconnect?
     private let defaults: UserDefaults
     private let diagnosticLog: DiagnosticLog
+    private let discoveryEvents: @Sendable () -> AsyncThrowingStream<WirelessDiscoveryEvent, Error>
+    private let pairService: @Sendable (ADBClient, WirelessService, String, @escaping @Sendable (QRPairingStage) async -> Void) async throws -> Void
     private let approvedServicesKey = "approvedWirelessServiceIDs"
 
     init(defaults: UserDefaults = .standard, diagnosticLog: DiagnosticLog = DiagnosticLog(),
          recoveryDelays: [Duration] = TrackingRecovery.defaultDelays,
-         serverProbe: @escaping @Sendable (UInt16) async -> Bool = { await ADBServerProbe.isRunning(port: $0) }) {
+         serverProbe: @escaping @Sendable (UInt16) async -> Bool = { await ADBServerProbe.isRunning(port: $0) },
+         client: ADBClient? = nil,
+         discoveryEvents: @escaping @Sendable () -> AsyncThrowingStream<WirelessDiscoveryEvent, Error> = { WirelessDiscovery().events() },
+         pairService: @escaping @Sendable (ADBClient, WirelessService, String, @escaping @Sendable (QRPairingStage) async -> Void) async throws -> Void = { client, service, code, stage in
+             _ = try await client.pair(service: service, code: code, onStage: stage)
+         }) {
         self.defaults = defaults
         self.diagnosticLog = diagnosticLog
         self.recoveryDelays = recoveryDelays
         self.serverProbe = serverProbe
+        self.adbClient = client
+        self.discoveryEvents = discoveryEvents
+        self.pairService = pairService
         displayMode = DisplayMode(
             rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
         ) ?? .virtual
@@ -114,6 +132,8 @@ final class MirrorerViewModel: ObservableObject {
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     self.trackingTask = nil
+                    self.hasDeviceSnapshot = false
+                    self.invalidatePairing()
                     self.record(.trackingFailed, error: error)
                     // Only a previously healthy stream is recovered, so a server that
                     // keeps ending tracking immediately cannot cause a restart loop.
@@ -125,12 +145,16 @@ final class MirrorerViewModel: ObservableObject {
                 }
             }
         } catch {
+            hasDeviceSnapshot = false
+            invalidatePairing()
             record(.trackingFailed, error: error)
             status = .error(error.localizedDescription)
         }
     }
 
     func stopDeviceTracking() {
+        hasDeviceSnapshot = false
+        invalidatePairing()
         recoveryTask?.cancel()
         recoveryTask = nil
         trackingTask?.cancel()
@@ -142,6 +166,8 @@ final class MirrorerViewModel: ObservableObject {
     /// is listening again. Never starts a server; Retry remains the explicit way to do so.
     private func beginTrackingRecovery() {
         updateDevices([])
+        hasDeviceSnapshot = false
+        invalidatePairing()
         guard let port = try? ADBServerEndpoint.environment().port else {
             status = .error(ADBError.trackingEnded.localizedDescription)
             return
@@ -194,14 +220,16 @@ final class MirrorerViewModel: ObservableObject {
                 }
             }
         }
+        let discoveryEvents = self.discoveryEvents
         wirelessTask = Task { [weak self] in
             await reconnect.setApprovedServiceIDs(approved)
             do {
-                for try await event in WirelessDiscovery().events() {
+                for try await event in discoveryEvents() {
                     guard let self else { return }
                     switch event {
                     case .services(let services):
                         self.wirelessServices = services
+                        self.pairMatchingQR()
                         await reconnect.update(services)
                     case .waiting(let kind, let reason):
                         self.record(kind == .pairing ? .pairingDiscoveryWaiting : .connectDiscoveryWaiting)
@@ -243,8 +271,94 @@ final class MirrorerViewModel: ObservableObject {
     }
 
     func stopWirelessDiscoveryIfUnneeded() {
-        if approvedWirelessIDs.isEmpty {
+        if approvedWirelessIDs.isEmpty && !pairingSheetVisible && pairingQR == nil {
             stopWirelessDiscovery()
+        }
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        panelVisible = visible
+        startInlinePairingIfNeeded()
+    }
+
+    func setPairingSheetVisible(_ visible: Bool) {
+        pairingSheetVisible = visible
+        if visible {
+            startWirelessDiscovery()
+        } else {
+            stopWirelessDiscoveryIfUnneeded()
+        }
+    }
+
+    func startInlinePairingIfNeeded() {
+        guard panelVisible, hasDeviceSnapshot, devices.isEmpty, status == .disconnected,
+              adbClient != nil, pairingQR == nil, !pairingBusy, !pairingAttemptFinished else { return }
+        newPairingQR()
+    }
+
+    func newPairingQR() {
+        guard adbClient != nil, !pairingBusy else { return }
+        pairingGeneration += 1
+        pairingAttemptFinished = false
+        pairingStatus = ""
+        pairingQR = QRPairing.generate()
+        record(.qrCreated)
+        startWirelessDiscovery()
+        pairMatchingQR()
+    }
+
+    func beginPairingOperation() -> Bool {
+        guard !pairingBusy else { return false }
+        pairingBusy = true
+        return true
+    }
+
+    func endPairingOperation() {
+        pairingBusy = false
+        pairMatchingQR()
+    }
+
+    private func invalidatePairing() {
+        pairingGeneration += 1
+        pairingQR = nil
+        pairingAttemptFinished = false
+        pairingStatus = ""
+        stopWirelessDiscoveryIfUnneeded()
+    }
+
+    private func pairMatchingQR() {
+        guard let qr = pairingQR, let client = adbClient, !pairingBusy,
+              let service = wirelessServices.first(where: { qr.matches($0) }) else { return }
+        pairingBusy = true
+        let generation = pairingGeneration
+        pairingStatus = "Pairing…"
+        record(.qrServiceMatched)
+        record(.qrPairStarted)
+        let started = Date()
+        let pairService = self.pairService
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await pairService(client, service, qr.password) { [weak self] stage in
+                    await self?.record(DiagnosticLog.Event(stage: stage))
+                }
+                self.record(.qrPairSucceeded, elapsed: Date().timeIntervalSince(started))
+                if self.pairingGeneration == generation {
+                    self.pairingStatus = "Paired. Waiting for the phone to connect. If it does not, choose a connection in Pair…."
+                }
+            } catch {
+                self.record(.qrPairFailed, error: error, elapsed: Date().timeIntervalSince(started))
+                if self.pairingGeneration == generation {
+                    self.pairingStatus = "Pairing failed. Try a new QR code or use Pair…."
+                }
+            }
+            if self.pairingGeneration == generation {
+                self.pairingQR = nil
+                self.pairingAttemptFinished = true
+            }
+            self.pairingBusy = false
+            self.stopWirelessDiscoveryIfUnneeded()
+            self.startInlinePairingIfNeeded()
         }
     }
 
@@ -280,10 +394,13 @@ final class MirrorerViewModel: ObservableObject {
             coordinator?.deviceDisconnected()
         }
         self.devices = devices
+        hasDeviceSnapshot = true
+        if !devices.isEmpty { invalidatePairing() }
         if !devices.contains(where: { $0.serial == selectedDeviceSerial }) {
             selectedDeviceSerial = devices.first(where: \.isReady)?.serial ?? devices.first?.serial
         }
         refreshSelectedDevice()
+        startInlinePairingIfNeeded()
     }
 
     func refreshDeviceStatus() {

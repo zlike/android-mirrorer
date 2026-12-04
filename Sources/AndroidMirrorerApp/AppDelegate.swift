@@ -18,7 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         streamCoordinator = coordinator
         viewModel.coordinator = coordinator
         panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem)
-        panelController?.onVisibilityChanged = { [weak coordinator] visible, pinned in
+        panelController?.onVisibilityChanged = { [weak coordinator, weak viewModel] visible, pinned in
+            viewModel?.setPanelVisible(visible)
             coordinator?.panelVisibilityChanged(isVisible: visible, isPinned: pinned)
         }
         viewModel.startDeviceTracking()
