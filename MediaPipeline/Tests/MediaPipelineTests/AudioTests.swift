@@ -82,6 +82,7 @@ final class AudioTests: XCTestCase {
         // 30 ms target (1440 frames) + 100 ms headroom.
         XCTAssertFalse(policy.shouldTrim(queuedFrames: 5280, incomingFrames: 960))
         XCTAssertTrue(policy.shouldTrim(queuedFrames: 5281, incomingFrames: 960))
+        XCTAssertFalse(policy.shouldTrim(queuedFrames: 0, incomingFrames: 48_000))
     }
 
     func testBurstyWiFiArrivalRaisesTargetSoBurstsDoNotTrim() {

@@ -64,7 +64,10 @@ screen content. Stream stops record a fixed reason (`user`, `panel_hidden`,
 decoded/submitted/rendered frames, audio underruns/trims, the largest gap between
 video packets, the largest main-thread scheduling delay, and the largest
 audio/video queueing delay (packet arrival minus capture timestamp, relative to
-the session's fastest packet; no clock sync, so it excludes the baseline latency). If logging fails, the
+the session's fastest packet; no clock sync, so it excludes the baseline latency).
+The audio queue adapts to arrival jitter (target 30–200 ms) and drops incoming
+packets only when it exceeds the target plus max(100 ms, target), so local audio
+latency can reach about 400 ms under heavy jitter. If logging fails, the
 panel and pairing sheet display a warning.
 
 Video is drawn at most once per Mac display refresh; newer frames replace

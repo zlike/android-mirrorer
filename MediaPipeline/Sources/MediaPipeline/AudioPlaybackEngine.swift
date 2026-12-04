@@ -119,8 +119,10 @@ struct AudioJitterPolicy {
         lastArrival = arrival
     }
 
-    /// Bounds latency growth (clock drift) at the target plus at least 100 ms of headroom.
+    /// Bounds latency growth (clock drift): the local queue stays below target + max(100 ms,
+    /// target), i.e. at most 400 ms at the 200 ms target cap, plus output-device latency.
+    /// A packet is never dropped into an empty queue, so oversized packets cannot stall playback.
     func shouldTrim(queuedFrames: Int, incomingFrames: Int) -> Bool {
-        queuedFrames + incomingFrames > targetFrames + max(4800, targetFrames)
+        queuedFrames > 0 && queuedFrames + incomingFrames > targetFrames + max(4800, targetFrames)
     }
 }
