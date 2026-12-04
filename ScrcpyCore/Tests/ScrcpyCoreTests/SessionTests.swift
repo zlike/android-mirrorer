@@ -52,6 +52,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(arguments.contains("new_display=900x1950/360"))
         XCTAssertTrue(arguments.contains("stay_awake=false"))
         XCTAssertTrue(arguments.contains("cleanup=true"))
+        XCTAssertTrue(arguments.contains("vd_system_decorations=true"))
         try await session.stop()
         let videoClosed = await video.closed
         let audioClosed = await audio.closed
@@ -72,12 +73,14 @@ final class SessionTests: XCTestCase {
                                     expectedDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         var config = ScrcpyConfiguration()
         config.profile = try ScrcpyProfile(videoBitRate: 4_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw)
+        config.virtualDisplaySystemDecorations = false
         _ = try await session.start(configuration: config)
         let arguments = await adb.arguments
         XCTAssertTrue(arguments.contains("video_codec=h264"))
         XCTAssertTrue(arguments.contains("audio_codec=raw"))
         XCTAssertTrue(arguments.contains("video_bit_rate=4000000"))
         XCTAssertTrue(arguments.contains("max_fps=60"))
+        XCTAssertTrue(arguments.contains("vd_system_decorations=false"))
         try await session.stop()
     }
 

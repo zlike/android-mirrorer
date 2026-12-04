@@ -60,6 +60,8 @@ public struct ScrcpyConfiguration: Sendable {
     public var display: ScrcpyDisplay = .virtual(width: 900, height: 1950, dpi: 360)
     public var profile: ScrcpyProfile = .wifiCrisp
     public var stayAwake = false
+    /// Android status/navigation bars (and any multi-display launcher) on a virtual display.
+    public var virtualDisplaySystemDecorations = true
     public init() {}
 }
 
@@ -202,7 +204,8 @@ public actor ScrcpySession {
         if let options = profile.videoCodecOptions { args.append("video_codec_options=\(options)") }
         if case let .virtual(width, height, dpi) = config.display {
             guard width > 0, height > 0, dpi > 0 else { throw ScrcpySessionError.invalidConfiguration }
-            args += ["new_display=\(width)x\(height)/\(dpi)", "vd_destroy_content=false", "vd_system_decorations=true"]
+            args += ["new_display=\(width)x\(height)/\(dpi)", "vd_destroy_content=false",
+                     "vd_system_decorations=\(config.virtualDisplaySystemDecorations)"]
         }
         return args
     }

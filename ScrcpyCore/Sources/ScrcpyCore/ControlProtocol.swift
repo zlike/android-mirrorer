@@ -40,6 +40,14 @@ public enum ControlProtocol {
     public static func backOrScreenOn(action: UInt8) -> Data { Data([4, action]) }
     public static func setDisplayPower(on: Bool) -> Data { Data([10, on ? 1 : 0]) }
 
+    /// `START_APP` (scrcpy 3.3.4 type 16): a package name, `?label` search or `+` force-stop
+    /// prefix, as a one-byte-length string. The server launches it on the mirrored display.
+    public static func startApp(_ name: String) throws -> Data {
+        let bytes = Data(name.utf8)
+        guard !bytes.isEmpty, bytes.count <= 255 else { throw ScrcpyProtocolError.invalidControlValue }
+        var d = Data([16, UInt8(bytes.count)]); d.append(bytes); return d
+    }
+
     public static func uhidCreate(id: UInt16, vendorID: UInt16, productID: UInt16, name: String, descriptor: Data) throws -> Data {
         let bytes = Data(name.utf8)
         guard bytes.count <= 127, descriptor.count <= Int(UInt16.max) else { throw ScrcpyProtocolError.invalidControlValue }
