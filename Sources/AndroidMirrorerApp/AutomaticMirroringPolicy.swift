@@ -2,6 +2,7 @@ import Foundation
 
 struct AutomaticMirroringPolicy {
     private var hasBaseline = false
+    private var isInitialSnapshot = true
     private var readySerials: Set<String> = []
     private var pendingSerials: Set<String> = []
     private(set) var isPaused = false
@@ -10,6 +11,10 @@ struct AutomaticMirroringPolicy {
         defer { self.readySerials = readySerials }
         guard hasBaseline else {
             hasBaseline = true
+            if isInitialSnapshot && !isPaused {
+                pendingSerials.formUnion(readySerials)
+            }
+            isInitialSnapshot = false
             return
         }
         pendingSerials.formIntersection(readySerials)

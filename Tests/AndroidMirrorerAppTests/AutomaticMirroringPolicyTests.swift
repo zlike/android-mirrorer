@@ -1,9 +1,11 @@
 import Testing
 @testable import AndroidMirrorerApp
 
-@Test func automaticMirroringRequiresNewReadyAndVerifiedSelection() {
+@Test func automaticMirroringRequiresVerifiedSelection() {
     var policy = AutomaticMirroringPolicy()
     policy.update(readySerials: ["already-connected"])
+    #expect(policy.takeStart(for: nil, isBusy: false) == nil)
+    #expect(policy.takeStart(for: "already-connected", isBusy: false) == "already-connected")
     #expect(policy.takeStart(for: "already-connected", isBusy: false) == nil)
 
     policy.update(readySerials: ["already-connected", "new"])
@@ -12,6 +14,13 @@ import Testing
     #expect(policy.takeStart(for: "new", isBusy: false) == "new")
     policy.update(readySerials: ["already-connected", "new"])
     #expect(policy.takeStart(for: "new", isBusy: false) == nil)
+}
+
+@Test func initialSnapshotStillStartsAfterTrackingFailsBeforeFirstSnapshot() {
+    var policy = AutomaticMirroringPolicy()
+    policy.resetTracking()
+    policy.update(readySerials: ["phone"])
+    #expect(policy.takeStart(for: "phone", isBusy: false) == "phone")
 }
 
 @Test func automaticMirroringWaitsForTeardownAndRebaselinesTracking() {
