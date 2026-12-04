@@ -44,6 +44,15 @@ Wi-Fi service remembers its ID and retries that approved service as it appears
 while the app runs. Use **Forget remembered Wi-Fi services** to revoke this
 app's reconnect approvals. ADB's shared server has independent reconnect behavior.
 
+If the shared ADB server stops (for example `adb kill-server`), the panel shows an
+error and the app waits about two minutes for a server to answer on loopback,
+then resumes device tracking. It never starts a server automatically. **Retry**
+starts one from the app if needed. macOS attributes the server's Local Network
+access to whichever process launched it. If pairing fails with "ADB could not
+start its pairing client", restarting the server from Terminal
+(`adb kill-server; adb start-server`) may help. This disconnects all existing
+ADB sessions, and it is not guaranteed to work.
+
 The app writes bounded diagnostic events to
 `~/Library/Logs/Android Mirrorer/diagnostics.log` (up to 256 KiB; the log
 starts over when full). Settings can reveal the file in Finder. Events contain

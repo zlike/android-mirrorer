@@ -54,6 +54,9 @@ final class MirrorerViewModel: ObservableObject {
     weak var coordinator: StreamCoordinator?
     private(set) var adbClient: ADBClient?
     private var trackingTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private let recoveryDelays: [Duration]
+    private let serverProbe: @Sendable (UInt16) async -> Bool
     private var wirelessTask: Task<Void, Never>?
     private var reconnectEventsTask: Task<Void, Never>?
     private var reconnect: WirelessReconnect?
@@ -61,9 +64,13 @@ final class MirrorerViewModel: ObservableObject {
     private let diagnosticLog: DiagnosticLog
     private let approvedServicesKey = "approvedWirelessServiceIDs"
 
-    init(defaults: UserDefaults = .standard, diagnosticLog: DiagnosticLog = DiagnosticLog()) {
+    init(defaults: UserDefaults = .standard, diagnosticLog: DiagnosticLog = DiagnosticLog(),
+         recoveryDelays: [Duration] = TrackingRecovery.defaultDelays,
+         serverProbe: @escaping @Sendable (UInt16) async -> Bool = { await ADBServerProbe.isRunning(port: $0) }) {
         self.defaults = defaults
         self.diagnosticLog = diagnosticLog
+        self.recoveryDelays = recoveryDelays
+        self.serverProbe = serverProbe
         displayMode = DisplayMode(
             rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
         ) ?? .virtual
@@ -93,16 +100,24 @@ final class MirrorerViewModel: ObservableObject {
                 startWirelessDiscovery()
             }
             trackingTask = Task { [weak self] in
+                var receivedSnapshot = false
                 do {
                     for try await devices in client.trackDevices() {
                         guard let self else { return }
+                        receivedSnapshot = true
                         self.updateDevices(devices)
                     }
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     self.trackingTask = nil
                     self.record(.trackingFailed, error: error)
-                    self.status = .error(error.localizedDescription)
+                    // Only a previously healthy stream is recovered, so a server that
+                    // keeps ending tracking immediately cannot cause a restart loop.
+                    if receivedSnapshot, case ADBError.trackingEnded = error {
+                        self.beginTrackingRecovery()
+                    } else {
+                        self.status = .error(error.localizedDescription)
+                    }
                 }
             }
         } catch {
@@ -112,9 +127,38 @@ final class MirrorerViewModel: ObservableObject {
     }
 
     func stopDeviceTracking() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
         trackingTask?.cancel()
         trackingTask = nil
         stopWirelessDiscovery()
+    }
+
+    /// Resumes tracking when an ADB server restarted elsewhere (for example from Terminal)
+    /// is listening again. Never starts a server; Retry remains the explicit way to do so.
+    private func beginTrackingRecovery() {
+        updateDevices([])
+        guard let port = try? ADBServerEndpoint.environment().port else {
+            status = .error(ADBError.trackingEnded.localizedDescription)
+            return
+        }
+        record(.trackingRecoveryWaiting)
+        status = .error("ADB server stopped. Waiting for it to restart; Retry starts it now.")
+        let probe = serverProbe
+        recoveryTask = Task { [weak self] in
+            let running = await TrackingRecovery.waitForServer(delays: self?.recoveryDelays ?? []) {
+                await probe(port)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.recoveryTask = nil
+            if running {
+                self.record(.trackingRecoveryResumed)
+                self.startDeviceTracking()
+            } else {
+                self.record(.trackingRecoveryExhausted)
+                self.status = .error("ADB server is not running. Click Retry to start it.")
+            }
+        }
     }
 
     var approvedWirelessIDs: Set<String> {
@@ -213,6 +257,8 @@ final class MirrorerViewModel: ObservableObject {
     }
 
     func retryDeviceTracking() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
         if trackingTask == nil {
             startDeviceTracking()
         } else {
