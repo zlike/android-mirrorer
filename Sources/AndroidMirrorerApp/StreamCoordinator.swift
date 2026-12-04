@@ -9,6 +9,9 @@ import ScrcpyCore
 @MainActor
 final class StreamCoordinator {
     private weak var viewModel: MirrorerViewModel?
+    private let serverURL: URL?
+    private let sessionFactory: (ADBClient, String, URL) -> ScrcpySession
+    private let scheduleDisconnect: (@escaping @MainActor () async -> Void) -> Void
     private var session: ScrcpySession?
     private var renderer: MetalVideoRenderer?
     private var decoder: VideoToolboxDecoder?
@@ -63,34 +66,45 @@ final class StreamCoordinator {
         Int64(ProcessInfo.processInfo.systemUptime * 1_000_000)
     }
 
-    init(viewModel: MirrorerViewModel) {
+    init(viewModel: MirrorerViewModel, serverURL: URL? = nil,
+         sessionFactory: @escaping (ADBClient, String, URL) -> ScrcpySession = {
+             ScrcpySession(adb: ScrcpyADBAdapter(client: $0, serial: $1), serverURL: $2)
+         }, scheduleDisconnect: @escaping (@escaping @MainActor () async -> Void) -> Void = { action in
+             Task { await action() }
+         }) {
         self.viewModel = viewModel
+        self.serverURL = serverURL
+        self.sessionFactory = sessionFactory
+        self.scheduleDisconnect = scheduleDisconnect
     }
 
     var hasSession: Bool { session != nil || startupTask != nil }
 
     func requestStart() {
-        guard startupTask == nil else { return }
+        guard startupTask == nil, session == nil, let model = viewModel,
+              !model.isStarting, !model.isStopping, let serial = model.selectedDeviceSerial,
+              model.isEligible(serial) else { return }
+        let generation = UUID()
+        activeGeneration = generation
         startupTask = Task { [weak self] in
             guard let self else { return }
-            await self.start()
+            await self.start(generation: generation)
             self.startupTask = nil
         }
     }
 
-    private func start() async {
-        guard let model = viewModel, !model.isStarting, !model.isStopping, session == nil,
+    private func start(generation: UUID) async {
+        guard activeGeneration == generation, let model = viewModel,
+              !model.isStarting, !model.isStopping, session == nil,
               let client = model.adbClient,
               let serial = model.selectedDeviceSerial,
-              model.devices.contains(where: { $0.serial == serial && $0.isReady }) else { return }
+              model.isEligible(serial) else { return }
         model.isStarting = true
         defer { model.isStarting = false }
         let started = Date()
         model.record(model.displayMode == .virtual ? .sessionStartingVirtual : .sessionStartingMain)
-        let generation = UUID()
-        activeGeneration = generation
         do {
-            guard let server = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
+            guard let server = serverURL ?? Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
                 throw StreamError.missingServer
             }
             let renderer = try MetalVideoRenderer(untaggedColorMatrix: .bt709) { [weak self] error in
@@ -106,17 +120,22 @@ final class StreamCoordinator {
             configuration.profile = Self.displayLimitedProfile(configuration.profile)
             pendingStartApp = prepared.startApp
             try Task.checkCancellation()
+            guard model.isEligible(serial) else {
+                throw CancellationError()
+            }
             if UserDefaults.standard.bool(forKey: "compatibilityMode") {
                 configuration.profile = try ScrcpyProfile(
                     videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw
                 )
             }
-            let session = ScrcpySession(adb: ScrcpyADBAdapter(client: client, serial: serial), serverURL: server)
+            let session = sessionFactory(client, serial, server)
             controlFailure = nil
             self.session = session
             let streams = try await session.start(configuration: configuration)
             try Task.checkCancellation()
-            guard activeGeneration == generation else { return }
+            guard activeGeneration == generation, model.isEligible(serial) else {
+                throw CancellationError()
+            }
             self.renderer = renderer
             model.videoView = InputCaptureView(renderer: renderer.view, coordinator: self)
             model.selectedDeviceName = streams.deviceName
@@ -133,7 +152,8 @@ final class StreamCoordinator {
             model.record(.sessionCleanupFailed, error: error)
             if let session = self.session {
                 do {
-                    try await session.stop()
+                    // A canceled startup must not cancel the ADB cleanup commands.
+                    try await Task { try await session.stop() }.value
                     self.session = nil
                 } catch {
                     model.status = .error("Cleanup failed: \(error.localizedDescription)")
@@ -250,10 +270,10 @@ final class StreamCoordinator {
     func deviceDisconnected() {
         guard hasSession else { return }
         viewModel?.record(.sessionDisconnected)
-        Task { [weak self] in
-            guard let self else { return }
+        let generation = activeGeneration
+        scheduleDisconnect { [weak self] in
+            guard let self, self.activeGeneration == generation else { return }
             await self.stop(reason: .disconnected)
-            self.viewModel?.status = .error("The selected ADB transport disconnected.")
         }
     }
 
