@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak automatic] _, _ in automatic?.reevaluate() }
         panelController?.onVisibilityChanged = { [weak coordinator, weak viewModel] visible, pinned in
+            viewModel?.setPanelVisible(visible)
             if !visible, coordinator?.hasSession == true {
                 viewModel?.pauseAutomaticMirroring()
                 if viewModel?.hasActiveStream == false, viewModel?.isStopping == false {

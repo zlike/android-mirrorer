@@ -34,11 +34,14 @@ even for the same phone, are not switched automatically.
 
 Only enable Developer options and Wireless Debugging on a device you are
 authorized to debug and where organizational policy permits it. Alternatively,
-enable USB debugging and accept the device's authorization prompt. In the app,
-choose **Pair…**, scan its QR code using the phone's Wireless Debugging pairing
-screen, or enter the pairing address and code locally. Choose the advertised
-connection or enter the separate connection IP:port. Do not share pairing codes
-or QR images. Explicitly enroll one connected transport in the panel and choose
+enable USB debugging and accept the device's authorization prompt. Open the
+menu-bar panel to see a pairing QR when no device is connected. Scan it using
+the phone's Wireless Debugging QR pairing screen. The QR stays in memory across
+panel hides until the pairing attempt finishes; do not share pairing codes or
+QR images. If the phone does not connect automatically after pairing, choose
+**Pair…** and select its advertised connection or enter the separate connection
+IP:port. **Pair…** also supports pairing by code. Explicitly enroll one connected
+transport in the panel and choose
 **Mirror**. When the enrolled phone becomes ready after the app starts and its
 identity has been verified or confirmed, the mirror panel opens and mirroring
 starts automatically. Phones already connected when tracking starts do not start
