@@ -87,10 +87,17 @@ path binds Y/CbCr planes through `CVMetalTextureCache` without a CPU pixel copy.
 Surface/texture wrappers stay alive through GPU command completion.
 
 Audio converts to planar float32 for `AVAudioEngine`/`AVAudioPlayerNode`.
-Startup/rebuffering targets 30 ms, adapting up to 60 ms from inter-arrival jitter.
-If scheduled audio would exceed 100 ms, queued stale audio is flushed, the
-newest packet is retained (trimmed to target if necessary), and a trim event is
-reported. Playback completion callbacks maintain the queue estimate.
+Startup/rebuffering targets 30 ms, adapting up to 200 ms from inter-arrival jitter.
+If scheduled plus incoming audio would exceed the target plus the greater of
+100 ms or the target, only the incoming decoded packet is dropped and a trim
+event reports its sample count. Scheduled audio is not flushed and the player
+is not stopped by trimming. The threshold ranges from 130 ms to **400 ms**,
+not 200 ms; a lower adaptive target does not retroactively shrink queued audio.
+Playback completion callbacks maintain the queue estimate.
+Individual packets larger than the current queue limit throw rather than being
+silently dropped forever at startup. Split raw PCM into small packets (e.g.
+20 ms / 3,840 bytes); the standalone PCM decoder's one-second input bound is not
+a recommended playback packet duration.
 This bounds **local queued audio**, not measured Wi-Fi latency: there is no
 cross-device clock synchronization or claim to detect one-way network delay.
 Output-device latency is additional; mute retains scheduling and clock progress.
@@ -111,7 +118,9 @@ Tests cover malformed/mixed Annex-B start codes, parameter-set extraction,
 native H.264/HEVC hardware encode/decode into NV12 IOSurfaces, mid-stream size
 changes, shader compilation, coalesced submission, actual NV12 Metal drawing
 with no subsequent idle redraw, clearing a pending frame, explicit color/HDR
-errors, S16LE sample conversion, native Opus decoding/pre-skip and jitter limits.
+errors, S16LE sample conversion, native Opus decoding/pre-skip, jitter limits,
+and synthetic 100/200 ms burst-arrival behavior. The burst simulation models
+queue consumption, not the actual audio device or main-actor callback scheduling.
 Hardware round-trips explicitly skip when the host lacks the necessary fixture
 encoder/decoder; inspect the test report for skips.
 

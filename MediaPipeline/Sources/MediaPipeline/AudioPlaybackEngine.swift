@@ -65,17 +65,12 @@ public final class AudioPlaybackEngine {
         policy.observe(ptsMicroseconds: presentationTimeMicroseconds, arrival: ProcessInfo.processInfo.systemUptime)
         lastPTS = presentationTimeMicroseconds
         guard decoded.frameLength > 0 else { return } // Opus pre-skip can consume an initial packet.
-        var buffer = decoded
+        let buffer = decoded
+        try policy.validatePacket(frameCount: Int(buffer.frameLength))
         if policy.shouldTrim(queuedFrames: queuedFrames, incomingFrames: Int(buffer.frameLength)) {
-            var dropped = queuedFrames
-            flush()
-            let keep = min(Int(buffer.frameLength), policy.targetFrames)
-            let discard = Int(buffer.frameLength) - keep
-            if discard > 0 {
-                buffer = try suffix(buffer, frames: keep)
-                dropped += discard
-            }
-            onEvent(.trimmed(frameCount: dropped))
+            // Preserve scheduled audio: stopping the player on a burst creates an audible gap.
+            onEvent(.trimmed(frameCount: Int(buffer.frameLength)))
+            return
         }
         let frames = Int(buffer.frameLength)
         let scheduledGeneration = generation
@@ -103,27 +98,22 @@ public final class AudioPlaybackEngine {
         player.stop()
         queuedFrames = 0
     }
-
-    private func suffix(_ buffer: AVAudioPCMBuffer, frames: Int) throws -> AVAudioPCMBuffer {
-        guard let tail = AVAudioPCMBuffer(pcmFormat: decoder.outputFormat, frameCapacity: AVAudioFrameCount(frames)),
-              let source = buffer.floatChannelData, let destination = tail.floatChannelData else {
-            throw MediaPipelineError.unavailable("audio drift-trim buffer")
-        }
-        let offset = Int(buffer.frameLength) - frames
-        for channel in 0..<2 {
-            destination[channel].update(from: source[channel] + offset, count: frames)
-        }
-        tail.frameLength = AVAudioFrameCount(frames)
-        return tail
-    }
 }
 
 struct AudioJitterPolicy {
     private var lastPTS: Int64?
     private var lastArrival: TimeInterval?
     private var jitter: TimeInterval = 0
-    var targetDuration: TimeInterval { 0.030 + min(0.030, jitter * 4) }
+    // Let the target adapt to bursty arrivals instead of repeatedly flushing scheduled audio.
+    var targetDuration: TimeInterval { 0.030 + min(0.170, jitter * 4) }
     var targetFrames: Int { Int((targetDuration * 48_000).rounded(.up)) }
+    var maximumQueuedFrames: Int { targetFrames + max(4800, targetFrames) }
+
+    func validatePacket(frameCount: Int) throws {
+        guard frameCount <= maximumQueuedFrames else {
+            throw MediaPipelineError.invalidData("audio packet exceeds the current playback queue limit; split raw PCM into smaller packets")
+        }
+    }
 
     mutating func observe(ptsMicroseconds: Int64, arrival: TimeInterval) {
         if let lastPTS, let lastArrival {
@@ -135,7 +125,8 @@ struct AudioJitterPolicy {
         lastArrival = arrival
     }
 
+    /// Bounds local queue growth at the target plus at least 100 ms of headroom.
     func shouldTrim(queuedFrames: Int, incomingFrames: Int) -> Bool {
-        queuedFrames + incomingFrames > 4800
+        queuedFrames + incomingFrames > maximumQueuedFrames
     }
 }
