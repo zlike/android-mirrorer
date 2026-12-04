@@ -40,7 +40,9 @@ private actor PairingProbe {
                                   pairService: { _, _, _, _ in await probe.pair() })
     model.setPanelVisible(true)
     #expect(model.pairingQR == nil)
+    #expect(!model.showsInlinePairing)
     model.updateDevices([])
+    #expect(model.showsInlinePairing)
     let qr = try #require(model.pairingQR)
     model.setPanelVisible(false)
     model.setPairingSheetVisible(true)
@@ -71,6 +73,22 @@ private actor PairingProbe {
     model.stopDeviceTracking()
 }
 
+@MainActor @Test func trackingLossDoesNotPresentAFalseEmptySnapshot() throws {
+    let suite = "DirectPairingTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let stream = AsyncThrowingStream<WirelessDiscoveryEvent, Error>.makeStream()
+    let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"))
+    let model = MirrorerViewModel(defaults: defaults, client: client, discoveryEvents: { stream.stream })
+    model.updateDevices(try DeviceTrackParser.parseSnapshot("abc device\n"))
+    model.setPanelVisible(true)
+    model.clearDevicesAfterTrackingLoss()
+    #expect(!model.hasDeviceSnapshot)
+    #expect(model.pairingQR == nil)
+    #expect(!model.showsInlinePairing)
+    model.stopDeviceTracking()
+}
+
 @MainActor @Test func connectedDeviceInvalidatesQRAndLatePairingResult() async throws {
     let suite = "DirectPairingTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -78,7 +96,7 @@ private actor PairingProbe {
     let stream = AsyncThrowingStream<WirelessDiscoveryEvent, Error>.makeStream()
     let probe = PairingProbe()
     let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"))
-    let model = MirrorerViewModel(defaults: defaults, client: client,
+    let model = MirrorerViewModel(defaults: defaults, identity: { _ in "hardware" }, client: client,
                                   discoveryEvents: { stream.stream },
                                   pairService: { _, _, _, _ in await probe.pair() })
     model.updateDevices([])
@@ -93,8 +111,12 @@ private actor PairingProbe {
     try #require(await probe.calls == 1)
     model.updateDevices(try DeviceTrackParser.parseSnapshot("abc device model:Pixel\n"))
     #expect(model.pairingQR == nil)
+    #expect(!model.showsInlinePairing)
+    #expect(model.selectedDeviceSerial == nil)
+    model.enrollDevice("abc")
     await probe.finish()
     try await waitFor { !model.pairingBusy }
+    try await waitFor { model.status == .connectedIdle }
     #expect(model.status == .connectedIdle)
     #expect(model.pairingStatus.isEmpty)
     #expect(!model.pairingAttemptFinished)

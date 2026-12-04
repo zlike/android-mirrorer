@@ -62,7 +62,7 @@ struct PairingView: View {
                 .disabled(viewModel.pairingBusy || viewModel.adbClient == nil)
             }
             Button("Forget remembered Wi-Fi services") {
-                viewModel.forgetWirelessServices()
+                Task { await viewModel.forgetWirelessServices() }
             }
             .font(.caption)
             if !viewModel.wirelessStatus.isEmpty {
@@ -114,17 +114,26 @@ struct PairingView: View {
 
     private func connect(to address: String, service: WirelessService? = nil) async {
         guard let client = viewModel.adbClient else { return }
+        guard viewModel.canConnect(to: address) else {
+            status = "Forget the enrolled device before connecting a different transport."
+            return
+        }
+        let generation = viewModel.enrollmentGeneration
         guard viewModel.beginPairingOperation() else { return }
         defer { viewModel.endPairingOperation() }
         let started = Date()
         viewModel.record(.connectStarted)
         do {
             _ = try await client.connect(address: address)
+            guard viewModel.canCompleteConnection(to: address, generation: generation) else {
+                status = "The enrolled device changed while connecting. Check the connection before retrying."
+                return
+            }
             viewModel.record(.connectSucceeded, elapsed: Date().timeIntervalSince(started))
             if rememberService, let service {
-                viewModel.rememberWirelessService(service)
+                await viewModel.rememberWirelessService(service)
             }
-            status = "Connected. Select the device in the panel."
+            status = "Connected. Enroll the device in the panel if needed."
         } catch {
             viewModel.record(.connectFailed, error: error, elapsed: Date().timeIntervalSince(started))
             status = error.localizedDescription
