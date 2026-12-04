@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Implement these operations using the ADB connection for one selected device.
-public protocol ScrcpyADBTransport {
+public protocol ScrcpyADBTransport: Sendable {
     func push(local: URL, remote: String) async throws
     func forward(abstractSocket: String) async throws -> UInt16
     func removeForward(port: UInt16) async throws
@@ -10,12 +10,12 @@ public protocol ScrcpyADBTransport {
     func removeFile(remote: String) async throws
 }
 
-public protocol ScrcpyServerProcess {
+public protocol ScrcpyServerProcess: Sendable {
     /// Stop the owned shell/server process and wait until it has exited.
     func stopAndWait() async throws
 }
 
-public protocol ScrcpySocketFactory {
+public protocol ScrcpySocketFactory: Sendable {
     func connect(port: UInt16) async throws -> any ScrcpySocket
 }
 
@@ -71,7 +71,7 @@ public enum ScrcpySessionError: Error {
     case startupFailed(Error, cleanup: [Error])
 }
 
-public struct ScrcpyStreams {
+public struct ScrcpyStreams: Sendable {
     public let deviceName: String
     public let video: PacketReader
     public let audio: PacketReader
@@ -148,7 +148,7 @@ public actor ScrcpySession {
     }
 
     private func cleanup() async -> [Error] {
-        opened.forEach { $0.close() }
+        for socket in opened { await socket.close() }
         opened.removeAll()
         var errors: [Error] = []
         if let process {
@@ -175,7 +175,7 @@ public actor ScrcpySession {
                 return connected
             }
             catch {
-                socket?.close()
+                await socket?.close()
                 if error is CancellationError { throw error }
                 if let protocolError = error as? ScrcpyProtocolError, protocolError == .invalidDummyByte { throw error }
                 if attempt == 49 { throw error }
