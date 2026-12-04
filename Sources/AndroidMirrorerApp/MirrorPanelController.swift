@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class MirrorPanelController {
+final class MirrorPanelController: NSObject, NSWindowDelegate {
     private let panel: NSPanel
     private let viewModel: MirrorerViewModel
     private weak var statusItem: NSStatusItem?
@@ -21,6 +21,8 @@ final class MirrorPanelController {
             backing: .buffered,
             defer: true
         )
+        super.init()
+        panel.delegate = self
         configureContent()
         configurePanel()
         installOutsideClickMonitors()
@@ -44,7 +46,16 @@ final class MirrorPanelController {
     }
 
     func close() {
+        if viewModel.isPinned, panel.isVisible {
+            saveFloatingFrame()
+        }
         panel.orderOut(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if viewModel.isPinned {
+            saveFloatingFrame()
+        }
     }
 
     func dispose() {
@@ -150,7 +161,7 @@ final class MirrorPanelController {
     private func installOutsideClickMonitors() {
         outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, self.panel.isVisible, !self.viewModel.isPinned else { return event }
-            if event.window !== self.panel {
+            if event.window !== self.panel && event.window !== self.statusItem?.button?.window {
                 self.close()
             }
             return event
