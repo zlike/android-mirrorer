@@ -1,0 +1,97 @@
+# ADBKit
+
+Independent macOS 13+ Swift package for issue #2. The app can depend on this
+directory as a local Swift package and link the `ADBKit` product.
+
+```sh
+swift test --package-path Packages/ADBKit --filter ADBKitTests
+```
+
+With only Command Line Tools selected on a machine that has Xcode installed,
+prefix that command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
+
+## Integration
+
+- Construct `try ADBClient(executable: customURL)` or omit the override to search
+  Homebrew and `~/Library/Android/sdk/platform-tools/adb`.
+- Consume `client.trackDevices()` in a task. Each value replaces the entire
+  device list, including empty snapshots. Errors (including ADB server exit)
+  are terminal and must be presented to the user; restarting is an explicit app
+  decision, not a polling loop. Cancel the task when tracking is no longer needed.
+- Consume `WirelessDiscovery().events()`. Declare `NSLocalNetworkUsageDescription`
+  and `NSBonjourServices` containing `_adb-tls-connect._tcp` and
+  `_adb-tls-pairing._tcp` in the app Info.plist. Display waiting/failure reasons;
+  discovery requires macOS Local Network approval. For a sandboxed app, enable
+  outgoing network access and provide a permitted ADB executable strategy.
+- Pair by code with `client.pair(address:code:)` using the phone's **pairing**
+  address, not its connection port. For QR pairing, render `QRPairing.generate().payload`
+  locally, retain the credentials only for that pairing session, wait for a pairing
+  service for which `qr.matches(service)` is true, then call
+  `client.pair(address: service.adbAddress, code: qr.password)`. QR scanning makes
+  the **phone** advertise this service; the Mac must not advertise it.
+- Use `client.connect(address:)` with a **connect** service's `adbAddress` or the
+  phone's explicit connection IP:port. Service-name resolution is delegated to
+  ADB's mDNS backend. ADB's cache may lag NWBrowser; command failures stay visible.
+  Pairing success does not imply the connection service has appeared yet.
+- Feed complete discovery service snapshots to `WirelessReconnect.update`.
+  Set `setApprovedServiceIDs` only for connection services the user has paired or
+  explicitly approved. The caller owns persistence and mapping approved device
+  identities to new advertisements; this package does not read ADB's private
+  `adb_known_hosts` format or infer trust from service names. Unapproved and
+  pairing services never trigger this module's reconnect attempts. Re-approve a
+  currently advertised service after successful pairing to trigger connection.
+  Consume `reconnect.events` to present failures and exhaustion, and call
+  `stop()` when discovery is stopped.
+- Resolve each online transport's `client.hardwareSerial(for:)` once when it
+  becomes available, storing `IdentifiedDevice` values for the current snapshot.
+  `TransportSelector.preferred(for:in:)` selects ready USB over Wi-Fi **only**
+  for the same verified `ro.serialno`, falling back to Wi-Fi when USB disappears.
+  Do not merge devices by model or parse identities out of Bonjour names.
+  Selection never disconnects the warm Wi-Fi transport. The app owns switching
+  scrcpy sessions when the selected transport changes.
+- `shell(serial:arguments:)` takes literal arguments, not shell script fragments.
+  It quotes for the remote shell; no host shell is used. Pairing secrets appear
+  in ADB process arguments: never log commands, QR payloads or pairing codes.
+- For scrcpy, `forwardTCP(serial:remote:)` requests `tcp:0` and returns a validated
+  `UInt16` port; `removeForward(serial:local:)` tears it down. `launchShell(serial:arguments:)`
+  returns an `ADBRunningProcess` after successful local process launch without
+  awaiting remote command exit. Consume its `output` stream while running and retain
+  the owner. `wait()` surfaces completion/errors. `stopAndWait()` terminates and
+  reaps the local ADB child (escalating to SIGKILL after two seconds if needed),
+  treating requested cancellation as cleanup, but preserving pre-existing failures.
+  Stopping the local ADB child is not a guarantee of remote process termination;
+  session code owns any protocol-specific remote cleanup.
+
+## Behavior and limits
+
+Tracking is a single `adb track-devices -l` process; discovery is two NWBrowsers.
+There are no repeating timers and no `adb devices`/`adb mdns services` polling.
+Approved reconnects attempt immediately, then after 1, 2, 5 and 15 seconds;
+exhaustion waits for that service to change/disappear and reappear or explicit
+approval changes. Unrelated or identical snapshots do not restart retries.
+Removing a service, revoking approval or stopping cancels its pending attempt.
+Finite command timeouts are one-shot, not background polling.
+
+ADB is an external, potentially shared server. It has its own mDNS auto-connect,
+transport reconnection, keepalives and USB behavior. This package deliberately
+does not kill/reconfigure that server or claim control over its retries, phone
+wakeups, battery use, profile isolation, or other ADB clients. USB authorization
+and Wireless Debugging must be enabled/approved on the device. Hardware pairing,
+Local Network permission UX, and actual sleep/power behavior require physical
+device validation; unit tests do not establish those properties.
+
+## Authoritative references
+
+- [AOSP ADB Wi-Fi architecture](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/adb_wifi.md):
+  service types, separate pairing/TLS ports, QR payload and device-side instance,
+  known-host authentication, built-in auto-connect.
+- [AOSP CLI implementation](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/commandline.cpp):
+  `track-devices -l` copies the host stream (including four-hex-byte length frames).
+- [AOSP socket resolution](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/socket_spec.cpp)
+  and [pairing client](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/adb_wifi.cpp):
+  mDNS service-name resolution for connect and pair.
+- [ADB manual](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md):
+  command syntax, `ADB_MDNS_AUTO_CONNECT`, and libusb's omission of `usb:` metadata.
+- [Apple NWBrowser](https://developer.apple.com/documentation/network/nwbrowser):
+  event-driven Bonjour browsing.
