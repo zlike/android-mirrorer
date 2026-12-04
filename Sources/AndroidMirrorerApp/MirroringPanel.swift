@@ -167,25 +167,30 @@ struct MirroringPanel: View {
                 .foregroundStyle(.secondary)
             Text(viewModel.hasActiveStream
                  ? (viewModel.audioStatus.isEmpty ? "Stream active" : viewModel.audioStatus)
-                 : "ADB connection is not a stream")
+                 : (viewModel.automaticMirroringPaused ? "Automatic mirroring paused" : "ADB connection is not a stream"))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
-            if viewModel.hasActiveStream {
-                Button("Stop") {
+            if viewModel.hasActiveStream || viewModel.isStarting {
+                Button(viewModel.isStarting ? "Cancel" : "Stop") {
+                    viewModel.pauseAutomaticMirroring()
                     Task { await viewModel.coordinator?.stop(reason: .user) }
                 }
                 .disabled(viewModel.isStopping)
                 .buttonStyle(.plain)
             } else if case .error = viewModel.status {
                 Button("Retry") {
-                    viewModel.retryDeviceTracking()
+                    if viewModel.coordinator?.hasSession == true {
+                        Task { await viewModel.coordinator?.stop(reason: .error) }
+                    } else {
+                        viewModel.retryDeviceTracking()
+                    }
                 }
                 .disabled(viewModel.isStarting || viewModel.isStopping)
                 .buttonStyle(.plain)
             } else {
                 Button(viewModel.isStarting ? "Starting…" : "Mirror") {
-                    viewModel.coordinator?.requestStart()
+                    viewModel.requestManualStart()
                 }
                 .disabled(viewModel.isStarting || viewModel.isStopping || viewModel.status != .connectedIdle)
                 .buttonStyle(.plain)

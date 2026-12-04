@@ -54,7 +54,11 @@ final class MirrorerViewModel: ObservableObject {
     @Published var wirelessServices: [WirelessService] = []
     @Published var wirelessStatus = ""
     @Published var diagnosticWarning = ""
+    @Published private(set) var automaticMirroringPaused = false
     weak var coordinator: StreamCoordinator?
+    var automaticMirroring: AutomaticMirroringController?
+    var onDevicesChanged: (([ADBDevice]) -> Void)?
+    var onTrackingEnded: (() -> Void)?
     private(set) var adbClient: ADBClient?
     private var trackingTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
@@ -107,13 +111,14 @@ final class MirrorerViewModel: ObservableObject {
                 var receivedSnapshot = false
                 do {
                     for try await devices in client.trackDevices() {
-                        guard let self else { return }
+                        guard !Task.isCancelled, let self else { return }
                         receivedSnapshot = true
                         self.updateDevices(devices)
                     }
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     self.trackingTask = nil
+                    self.onTrackingEnded?()
                     self.record(.trackingFailed, error: error)
                     // Only a previously healthy stream is recovered, so a server that
                     // keeps ending tracking immediately cannot cause a restart loop.
@@ -131,6 +136,7 @@ final class MirrorerViewModel: ObservableObject {
     }
 
     func stopDeviceTracking() {
+        onTrackingEnded?()
         recoveryTask?.cancel()
         recoveryTask = nil
         trackingTask?.cancel()
@@ -141,7 +147,7 @@ final class MirrorerViewModel: ObservableObject {
     /// Resumes tracking when an ADB server restarted elsewhere (for example from Terminal)
     /// is listening again. Never starts a server; Retry remains the explicit way to do so.
     private func beginTrackingRecovery() {
-        updateDevices([])
+        clearDevicesAfterTrackingLoss()
         guard let port = try? ADBServerEndpoint.environment().port else {
             status = .error(ADBError.trackingEnded.localizedDescription)
             return
@@ -163,6 +169,11 @@ final class MirrorerViewModel: ObservableObject {
                 self.status = .error("ADB server is not running. Click Retry to start it.")
             }
         }
+    }
+
+    func clearDevicesAfterTrackingLoss() {
+        updateDevices([])
+        onTrackingEnded?()
     }
 
     var approvedWirelessIDs: Set<String> {
@@ -275,6 +286,20 @@ final class MirrorerViewModel: ObservableObject {
         refreshSelectedDevice()
     }
 
+    func pauseAutomaticMirroring() {
+        automaticMirroring?.pause()
+        automaticMirroringPaused = true
+    }
+
+    func requestManualStart() {
+        guard let coordinator, !coordinator.hasSession, !isStarting, !isStopping,
+              adbClient != nil, let serial = selectedDeviceSerial,
+              devices.contains(where: { $0.serial == serial && $0.isReady }) else { return }
+        automaticMirroring?.manualStart()
+        automaticMirroringPaused = false
+        coordinator.requestStart()
+    }
+
     func updateDevices(_ devices: [ADBDevice]) {
         if hasActiveStream, !devices.contains(where: { $0.serial == selectedDeviceSerial && $0.isReady }) {
             coordinator?.deviceDisconnected()
@@ -284,6 +309,7 @@ final class MirrorerViewModel: ObservableObject {
             selectedDeviceSerial = devices.first(where: \.isReady)?.serial ?? devices.first?.serial
         }
         refreshSelectedDevice()
+        onDevicesChanged?(devices)
     }
 
     func refreshDeviceStatus() {
