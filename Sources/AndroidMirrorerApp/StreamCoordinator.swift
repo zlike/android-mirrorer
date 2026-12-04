@@ -1,0 +1,382 @@
+import ADBKit
+import AppKit
+import CoreVideo
+import Foundation
+import InputMapper
+import MediaPipeline
+import ScrcpyCore
+
+@MainActor
+final class StreamCoordinator {
+    private weak var viewModel: MirrorerViewModel?
+    private var session: ScrcpySession?
+    private var renderer: MetalVideoRenderer?
+    private var decoder: VideoToolboxDecoder?
+    private var audio: AudioPlaybackEngine?
+    private var videoTask: Task<Void, Never>?
+    private var audioTask: Task<Void, Never>?
+    private var frameTask: Task<Void, Never>?
+    private var errorTask: Task<Void, Never>?
+    private var controlTask: Task<Void, Never>?
+    private var startupTask: Task<Void, Never>?
+    private var idleTask: Task<Void, Never>?
+    private var controls: AsyncStream<Data>.Continuation?
+    private var controlFailure: String?
+    private var physicalKeyboard = false
+    private var keyboard = AppKitHIDKeyboard()
+    private var activeGeneration = UUID()
+
+    init(viewModel: MirrorerViewModel) {
+        self.viewModel = viewModel
+    }
+
+    var hasSession: Bool { session != nil || startupTask != nil }
+
+    func requestStart() {
+        guard startupTask == nil else { return }
+        startupTask = Task { [weak self] in
+            guard let self else { return }
+            await self.start()
+            self.startupTask = nil
+        }
+    }
+
+    private func start() async {
+        guard let model = viewModel, !model.isStarting, !model.isStopping, session == nil,
+              let client = model.adbClient,
+              let serial = model.selectedDeviceSerial,
+              model.devices.contains(where: { $0.serial == serial && $0.isReady }) else { return }
+        model.isStarting = true
+        defer { model.isStarting = false }
+        let generation = UUID()
+        activeGeneration = generation
+        do {
+            guard let server = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
+                throw StreamError.missingServer
+            }
+            let renderer = try MetalVideoRenderer(untaggedColorMatrix: .bt709) { [weak self] error in
+                Task { @MainActor in self?.report(error, generation: generation) }
+            }
+            var configuration = ScrcpyConfiguration()
+            configuration.display = model.displayMode == .virtual
+                ? .virtual(width: 900, height: 1950, dpi: 360) : .main
+            if UserDefaults.standard.bool(forKey: "compatibilityMode") {
+                configuration.profile = try ScrcpyProfile(
+                    videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw
+                )
+            }
+            let session = ScrcpySession(adb: ScrcpyADBAdapter(client: client, serial: serial), serverURL: server)
+            controlFailure = nil
+            self.session = session
+            let streams = try await session.start(configuration: configuration)
+            try Task.checkCancellation()
+            guard activeGeneration == generation else { return }
+            self.renderer = renderer
+            model.videoView = InputCaptureView(renderer: renderer.view, coordinator: self)
+            model.selectedDeviceName = streams.deviceName
+            model.status = .streaming
+            physicalKeyboard = UserDefaults.standard.bool(forKey: "physicalKeyboard")
+            beginControl(streams.control, generation: generation)
+            if physicalKeyboard { send([HIDKeyboard.create]) }
+            startVideo(streams.video, generation: generation)
+            startAudio(streams.audio, generation: generation)
+        } catch {
+            if let session = self.session {
+                do {
+                    try await session.stop()
+                    self.session = nil
+                } catch {
+                    model.status = .error("Cleanup failed: \(error.localizedDescription)")
+                    return
+                }
+            }
+            if error is CancellationError {
+                model.refreshDeviceStatus()
+            } else {
+                model.status = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    func stop() async {
+        guard let model = viewModel, !model.isStopping else { return }
+        model.isStopping = true
+        defer { model.isStopping = false }
+        idleTask?.cancel()
+        idleTask = nil
+        if let startupTask {
+            startupTask.cancel()
+            await startupTask.value
+            self.startupTask = nil
+        }
+        if model.isScreenOff { send([.displayPower(on: true)]) }
+        if physicalKeyboard {
+            send([keyboard.releaseAll(), HIDKeyboard.destroy])
+            physicalKeyboard = false
+        }
+        controls?.finish()
+        controls = nil
+        await controlTask?.value
+        controlTask = nil
+        activeGeneration = UUID()
+        videoTask?.cancel()
+        audioTask?.cancel()
+        frameTask?.cancel()
+        errorTask?.cancel()
+        videoTask = nil
+        audioTask = nil
+        frameTask = nil
+        errorTask = nil
+        model.videoView = nil
+        renderer?.clear()
+        renderer = nil
+        audio?.stop()
+        audio = nil
+        decoder?.reset()
+        decoder = nil
+        let screenWasOff = model.isScreenOff
+        model.isScreenOff = false
+        model.audioStatus = ""
+        if let session {
+            do {
+                try await session.stop()
+                self.session = nil
+            } catch {
+                model.status = .error("Cleanup failed: \(error.localizedDescription)")
+                return
+            }
+        }
+        if let controlFailure {
+            let warning = screenWasOff ? " The physical screen may need to be turned on manually." : ""
+            model.status = .error("Control channel failed: \(controlFailure).\(warning)")
+            return
+        }
+        model.refreshDeviceStatus()
+    }
+
+    func panelVisibilityChanged(isVisible: Bool, isPinned: Bool) {
+        idleTask?.cancel()
+        idleTask = nil
+        guard !isVisible, hasSession else { return }
+        idleTask = Task { [weak self] in
+            if !isPinned {
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await self?.stop()
+        }
+    }
+
+    func deviceDisconnected() {
+        guard hasSession else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.stop()
+            self.viewModel?.status = .error("The selected ADB transport disconnected.")
+        }
+    }
+
+    func send(_ messages: [InputMapper.ControlMessage]) {
+        guard let controls else { return }
+        do {
+            for message in messages {
+                let result = controls.yield(try ControlAdapter.encode(message))
+                if case .dropped = result {
+                    throw StreamError.controlQueueFull
+                }
+                if case .terminated = result {
+                    throw StreamError.controlChannelClosed
+                }
+            }
+        } catch {
+            report(error, generation: activeGeneration)
+        }
+    }
+
+    func handleKey(_ event: NSEvent) {
+        do {
+            if physicalKeyboard {
+                send(try keyboard.event(event))
+            } else if event.type == .keyDown || event.type == .keyUp {
+                let action: KeyAction = event.type == .keyDown ? .down : .up
+                if let special = try? SDKKeyboard.key(macKeyCode: event.keyCode, action: action) {
+                    send([special])
+                } else if event.type == .keyDown, let text = event.characters, !text.isEmpty,
+                          !event.modifierFlags.contains(.command), !event.modifierFlags.contains(.control) {
+                    send(try SDKKeyboard.text(text))
+                }
+            }
+        } catch {
+            report(error, generation: activeGeneration)
+        }
+    }
+
+    func releaseKeys() {
+        if physicalKeyboard { send([keyboard.releaseAll()]) }
+    }
+
+    func inputError(_ error: Error) {
+        report(error, generation: activeGeneration)
+    }
+
+    func setMuted(_ muted: Bool) {
+        audio?.isMuted = muted
+        viewModel?.isMuted = muted
+    }
+
+    func setScreenOff(_ off: Bool) {
+        send([.displayPower(on: !off)])
+        viewModel?.isScreenOff = off
+    }
+
+    private func beginControl(_ socket: any ScrcpySocket, generation: UUID) {
+        let channel = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(512))
+        controls = channel.continuation
+        controlTask = Task { [weak self] in
+            do {
+                for await data in channel.stream {
+                    try await socket.send(data)
+                }
+            } catch {
+                guard let self else { return }
+                self.controlFailure = error.localizedDescription
+                if self.viewModel?.isStopping != true {
+                    self.report(error, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func startVideo(_ reader: PacketReader, generation: UUID) {
+        let frames = AsyncStream<DecodedVideoFrame>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let errors = AsyncStream<Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        frameTask = Task { [weak self] in
+            for await frame in frames.stream {
+                guard let self, self.activeGeneration == generation else { return }
+                do {
+                    try self.renderer?.submit(frame)
+                    if let view = self.viewModel?.videoView as? InputCaptureView {
+                        view.videoSize = (
+                            UInt16(clamping: CVPixelBufferGetWidth(frame.pixelBuffer)),
+                            UInt16(clamping: CVPixelBufferGetHeight(frame.pixelBuffer))
+                        )
+                    }
+                } catch {
+                    self.report(error, generation: generation)
+                    return
+                }
+            }
+        }
+        errorTask = Task { [weak self] in
+            for await error in errors.stream {
+                self?.report(error, generation: generation)
+                return
+            }
+        }
+        videoTask = Task { [weak self] in
+            do {
+                let header = try await reader.readVideoHeader()
+                let codec: VideoCodec
+                switch header.codec {
+                case .h264: codec = .h264
+                case .h265: codec = .h265
+                default: throw StreamError.unsupportedVideo
+                }
+                guard let self, self.activeGeneration == generation else { return }
+                let decoder = try VideoToolboxDecoder(
+                    codec: codec,
+                    onFrame: { frames.continuation.yield($0) },
+                    onError: { errors.continuation.yield($0) }
+                )
+                self.decoder = decoder
+                while !Task.isCancelled {
+                    let packet = try await reader.readPacket()
+                    guard self.activeGeneration == generation else { return }
+                    if packet.isConfiguration {
+                        try decoder.configure(annexB: packet.payload)
+                    } else if let pts = packet.ptsMicroseconds, let timestamp = Int64(exactly: pts) {
+                        try decoder.decode(annexB: packet.payload, presentationTimeMicroseconds: timestamp)
+                    } else {
+                        throw StreamError.invalidTimestamp
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { self?.report(error, generation: generation) }
+            }
+            frames.continuation.finish()
+            errors.continuation.finish()
+        }
+    }
+
+    private func startAudio(_ reader: PacketReader, generation: UUID) {
+        audioTask = Task { [weak self] in
+            do {
+                let codec = try await reader.readAudioCodec()
+                let audioCodec: AudioCodec
+                switch codec {
+                case .raw: audioCodec = .raw
+                case .opus: audioCodec = .opus
+                default: throw StreamError.unsupportedAudio
+                }
+                guard let self, self.activeGeneration == generation else { return }
+                let audio = try AudioPlaybackEngine(codec: audioCodec, onEvent: { [weak self] event in
+                    switch event {
+                    case .trimmed: self?.viewModel?.audioStatus = "Audio buffer adjusted"
+                    case .underrun: self?.viewModel?.audioStatus = "Audio buffering"
+                    }
+                }) { [weak self] error in
+                    Task { @MainActor in self?.report(error, generation: generation) }
+                }
+                self.audio = audio
+                audio.isMuted = self.viewModel?.isMuted ?? false
+                try audio.start()
+                while !Task.isCancelled {
+                    let packet = try await reader.readPacket()
+                    guard self.activeGeneration == generation else { return }
+                    if packet.isConfiguration {
+                        try audio.configure(packet.payload)
+                    } else if let pts = packet.ptsMicroseconds, let timestamp = Int64(exactly: pts) {
+                        try audio.enqueue(packet.payload, presentationTimeMicroseconds: timestamp)
+                    } else {
+                        throw StreamError.invalidTimestamp
+                    }
+                }
+            } catch ScrcpyProtocolError.streamDisabled {
+                self?.viewModel?.audioStatus = "Audio unavailable on this device"
+            } catch {
+                if !Task.isCancelled { self?.report(error, generation: generation) }
+            }
+        }
+    }
+
+    private func report(_ error: Error, generation: UUID) {
+        guard activeGeneration == generation else { return }
+        activeGeneration = UUID()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.stop()
+            if self.controlFailure == nil {
+                self.viewModel?.status = .error(error.localizedDescription)
+            }
+        }
+    }
+}
+
+private enum StreamError: LocalizedError {
+    case missingServer, unsupportedVideo, unsupportedAudio, invalidTimestamp, controlQueueFull, controlChannelClosed
+
+    var errorDescription: String? {
+        switch self {
+        case .missingServer: "The bundled scrcpy server is missing. Build the app bundle first."
+        case .unsupportedVideo: "The device selected an unsupported video codec."
+        case .unsupportedAudio: "The device selected an unsupported audio codec."
+        case .invalidTimestamp: "The device sent an invalid media timestamp."
+        case .controlQueueFull: "The input queue is full; the mirroring session was stopped."
+        case .controlChannelClosed: "The input channel has closed."
+        }
+    }
+}

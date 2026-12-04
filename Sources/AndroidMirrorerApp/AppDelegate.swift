@@ -7,12 +7,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let viewModel = MirrorerViewModel()
     private var statusItem: NSStatusItem?
     private var panelController: MirrorPanelController?
+    private var streamCoordinator: StreamCoordinator?
     private var statusSubscription: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         configureStatusItem()
+        let coordinator = StreamCoordinator(viewModel: viewModel)
+        streamCoordinator = coordinator
+        viewModel.coordinator = coordinator
         panelController = MirrorPanelController(viewModel: viewModel, statusItem: statusItem)
+        panelController?.onVisibilityChanged = { [weak coordinator] visible, pinned in
+            coordinator?.panelVisibilityChanged(isVisible: visible, isPinned: pinned)
+        }
         viewModel.startDeviceTracking()
         statusSubscription = viewModel.$status.sink { [weak self] _ in
             self?.updateStatusIcon()
@@ -22,6 +29,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         viewModel.stopDeviceTracking()
         panelController?.dispose()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let streamCoordinator, streamCoordinator.hasSession else { return .terminateNow }
+        Task {
+            await streamCoordinator.stop()
+            sender.reply(toApplicationShouldTerminate: !streamCoordinator.hasSession)
+        }
+        return .terminateLater
     }
 
     @objc private func statusItemClicked(_ sender: Any?) {

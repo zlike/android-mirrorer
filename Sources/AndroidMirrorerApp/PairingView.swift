@@ -1,3 +1,5 @@
+import ADBKit
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct PairingView: View {
@@ -8,6 +10,9 @@ struct PairingView: View {
     @State private var connectAddress = ""
     @State private var status = ""
     @State private var isWorking = false
+    @State private var qr: QRPairing?
+    @State private var services: [WirelessService] = []
+    @State private var discoveryStatus = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -23,11 +28,35 @@ struct PairingView: View {
             }
             .disabled(isWorking || pairingAddress.isEmpty || pairingCode.isEmpty || viewModel.adbClient == nil)
             Divider()
+            if let qr, let image = qrImage(qr.payload) {
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 170, height: 170)
+                    .accessibilityLabel("Wireless Debugging pairing QR code")
+                Text("On the phone, choose Pair device with QR code and scan this code.")
+                    .font(.caption)
+            } else {
+                Button("Show pairing QR code") {
+                    qr = QRPairing.generate()
+                }
+                .disabled(isWorking || viewModel.adbClient == nil)
+            }
+            Divider()
             TextField("Wireless Debugging connection IP:port", text: $connectAddress)
             Button("Connect") {
                 Task { await connect() }
             }
             .disabled(isWorking || connectAddress.isEmpty || viewModel.adbClient == nil)
+            ForEach(services.filter { $0.kind == .connect }, id: \.id) { service in
+                Button("Connect to \(service.name)") {
+                    Task { await connect(to: service.adbAddress) }
+                }
+                .disabled(isWorking || viewModel.adbClient == nil)
+            }
+            if !discoveryStatus.isEmpty {
+                Text(discoveryStatus).font(.caption).foregroundStyle(.secondary)
+            }
             if !status.isEmpty {
                 Text(status)
                     .font(.caption)
@@ -40,6 +69,7 @@ struct PairingView: View {
         }
         .padding(20)
         .frame(width: 390)
+        .task { await browse() }
     }
 
     private func pair() async {
@@ -56,14 +86,57 @@ struct PairingView: View {
     }
 
     private func connect() async {
+        await connect(to: connectAddress)
+    }
+
+    private func connect(to address: String) async {
         guard let client = viewModel.adbClient else { return }
         isWorking = true
         defer { isWorking = false }
         do {
-            _ = try await client.connect(address: connectAddress)
+            _ = try await client.connect(address: address)
             status = "Connected. Select the device in the panel."
         } catch {
             status = error.localizedDescription
         }
+    }
+
+    private func browse() async {
+        do {
+            for try await event in WirelessDiscovery().events() {
+                switch event {
+                case .services(let snapshot):
+                    services = snapshot
+                    if let qr, let service = snapshot.first(where: { qr.matches($0) }),
+                       let client = viewModel.adbClient, !isWorking {
+                        self.qr = nil
+                        isWorking = true
+                        do {
+                            _ = try await client.pair(address: service.adbAddress, code: qr.password)
+                            status = "Paired. Choose the advertised connection or enter its address."
+                        } catch {
+                            status = error.localizedDescription
+                        }
+                        isWorking = false
+                    }
+                case .waiting(_, let reason):
+                    discoveryStatus = "Wireless discovery is waiting: \(reason)"
+                case .ready:
+                    discoveryStatus = ""
+                }
+            }
+        } catch {
+            if !Task.isCancelled {
+                discoveryStatus = "Wireless discovery failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func qrImage(_ payload: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(payload.utf8)
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 5, y: 5)),
+              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 }

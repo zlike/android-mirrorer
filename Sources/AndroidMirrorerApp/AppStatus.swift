@@ -1,4 +1,5 @@
 import ADBKit
+import AppKit
 import Foundation
 
 enum AppStatus: Equatable {
@@ -36,13 +37,20 @@ enum DisplayMode: String, CaseIterable, Identifiable {
 @MainActor
 final class MirrorerViewModel: ObservableObject {
     @Published var status: AppStatus = .disconnected
-    @Published var displayMode: DisplayMode = .virtual
+    @Published var displayMode: DisplayMode = DisplayMode(
+        rawValue: UserDefaults.standard.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
+    ) ?? .virtual
     @Published var isPinned = false
     @Published var isMuted = false
     @Published var isScreenOff = false
     @Published var selectedDeviceName: String?
     @Published var devices: [ADBDevice] = []
     @Published var selectedDeviceSerial: String?
+    @Published var videoView: NSView?
+    @Published var isStarting = false
+    @Published var isStopping = false
+    @Published var audioStatus = ""
+    weak var coordinator: StreamCoordinator?
     private(set) var adbClient: ADBClient?
     private var trackingTask: Task<Void, Never>?
 
@@ -78,16 +86,32 @@ final class MirrorerViewModel: ObservableObject {
         trackingTask = nil
     }
 
+    func retryDeviceTracking() {
+        if trackingTask == nil {
+            startDeviceTracking()
+        } else {
+            refreshDeviceStatus()
+        }
+    }
+
     func selectDevice(_ serial: String) {
         selectedDeviceSerial = serial
         refreshSelectedDevice()
     }
 
     func updateDevices(_ devices: [ADBDevice]) {
+        if hasActiveStream, !devices.contains(where: { $0.serial == selectedDeviceSerial && $0.isReady }) {
+            coordinator?.deviceDisconnected()
+        }
         self.devices = devices
         if !devices.contains(where: { $0.serial == selectedDeviceSerial }) {
             selectedDeviceSerial = devices.first(where: \.isReady)?.serial ?? devices.first?.serial
         }
+        refreshSelectedDevice()
+    }
+
+    func refreshDeviceStatus() {
+        status = .disconnected
         refreshSelectedDevice()
     }
 

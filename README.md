@@ -1,9 +1,9 @@
 # Android Mirrorer
 
-Native macOS menu-bar app for Android device mirroring. The current shell provides
-an anchored menu-bar panel, a detachable floating window, status presentation,
-display-mode selection, and preferences. Device discovery and mirroring controls
-remain disabled until their ADB and scrcpy adapters are integrated.
+Native macOS menu-bar app for Android device mirroring. This integration build
+contains the menu-bar shell, ADB device tracking and pairing, scrcpy 3.3.4
+session, video/audio pipeline and input mapping. It has not yet been verified
+against a physical Android device.
 
 ## Build and test
 
@@ -26,3 +26,31 @@ Wireless discovery uses Bonjour service declarations for Android Wireless
 Debugging. Pairing still requires the user to enable Wireless Debugging on the
 device. Organization-managed devices may prohibit debugging or screen capture;
 the app does not bypass those policies.
+
+## Device test
+
+Only enable Developer options and Wireless Debugging on a device you are
+authorized to debug and where organizational policy permits it. Alternatively,
+enable USB debugging and accept the device's authorization prompt. In the app,
+choose **Pair…**, scan its QR code using the phone's Wireless Debugging pairing
+screen, or enter the pairing address and code locally. Choose the advertised
+connection or enter the separate connection IP:port. Do not share pairing codes
+or QR images. Select the connected device and choose **Mirror**.
+
+The default is a virtual display with `stay_awake=false`. Some devices have no
+launcher on that display, so it may appear blank. Main display mirroring can be
+selected before starting. The server may wake the physical display on startup;
+the screen-off control also affects the physical display, even in virtual mode.
+Try compatibility mode (H.264/raw audio) in Settings if the device or Mac
+cannot support the default codecs. SDK keyboard input has limited IME support;
+UHID availability and virtual-display routing vary by Android version.
+
+Closing an unpinned panel stops a stream after ten seconds. Closing a pinned
+window stops it immediately. Teardown attempts to restore the physical screen,
+remove its ADB forward, stop the owned ADB child, and delete the per-session
+server JAR. Network/device loss or a crash can prevent cleanup; a temporary
+server JAR or a remote process may remain. ADB uses a separate shared server
+that may continue running and maintaining connections after the stream stops.
+The app does not guarantee work-profile isolation, no residual settings, or
+access to protected content. Explicitly disconnect or disable debugging on the
+phone when finished if appropriate for your environment.

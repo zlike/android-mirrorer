@@ -1,4 +1,5 @@
 import ADBKit
+import InputMapper
 import SwiftUI
 
 struct MirroringPanel: View {
@@ -54,18 +55,18 @@ struct MirroringPanel: View {
                 .help("Select an ADB transport")
             }
             Button {
-                viewModel.isMuted.toggle()
+                viewModel.coordinator?.setMuted(!viewModel.isMuted)
             } label: {
                 Image(systemName: viewModel.isMuted ? "speaker.slash" : "speaker.wave.2")
             }
             .help(viewModel.isMuted ? "Unmute" : "Mute")
             .disabled(!viewModel.hasActiveStream)
             Button {
-                viewModel.isScreenOff.toggle()
+                viewModel.coordinator?.setScreenOff(!viewModel.isScreenOff)
             } label: {
                 Image(systemName: viewModel.isScreenOff ? "sun.max" : "moon.zzz")
             }
-            .help(viewModel.isScreenOff ? "Turn device screen on" : "Turn device screen off")
+            .help(viewModel.isScreenOff ? "Request physical screen on" : "Request physical screen off")
             .disabled(!viewModel.hasActiveStream)
             Button {
                 onPinChanged(!viewModel.isPinned)
@@ -99,17 +100,23 @@ struct MirroringPanel: View {
     }
 
     private var preview: some View {
-        VStack(spacing: 12) {
-            Image(systemName: viewModel.status.symbolName)
-                .font(.system(size: 38, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(emptyTitle)
-                .font(.system(size: 14, weight: .semibold))
-            Text(emptyDescription)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 270)
+        Group {
+            if let videoView = viewModel.videoView {
+                VideoSurface(view: videoView)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: viewModel.status.symbolName)
+                        .font(.system(size: 38, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text(emptyTitle)
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(emptyDescription)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 270)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.primary.opacity(0.025))
@@ -118,13 +125,13 @@ struct MirroringPanel: View {
 
     private var navigationControls: some View {
         HStack(spacing: 26) {
-            navButton("chevron.left", title: "Back")
-            navButton("circle", title: "Home")
-            navButton("square.on.square", title: "Recents")
+            navButton("chevron.left", title: "Back", action: .back)
+            navButton("circle", title: "Home", action: .home)
+            navButton("square.on.square", title: "Recents", action: .recents)
             Divider().frame(height: 24)
-            navButton("speaker.minus", title: "Volume down")
-            navButton("speaker.plus", title: "Volume up")
-            navButton("power", title: "Power")
+            navButton("speaker.minus", title: "Volume down", action: .volumeDown)
+            navButton("speaker.plus", title: "Volume up", action: .volumeUp)
+            navButton("power", title: "Power", action: .power)
         }
         .padding(.vertical, 15)
         .disabled(!viewModel.hasActiveStream)
@@ -136,10 +143,31 @@ struct MirroringPanel: View {
             Image(systemName: "wifi")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-            Text("Connect a device to begin")
+            Text(viewModel.hasActiveStream
+                 ? (viewModel.audioStatus.isEmpty ? "Stream active" : viewModel.audioStatus)
+                 : "ADB connection is not a stream")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
+            if viewModel.hasActiveStream {
+                Button("Stop") {
+                    Task { await viewModel.coordinator?.stop() }
+                }
+                .disabled(viewModel.isStopping)
+                .buttonStyle(.plain)
+            } else if case .error = viewModel.status {
+                Button("Retry") {
+                    viewModel.retryDeviceTracking()
+                }
+                .disabled(viewModel.isStarting || viewModel.isStopping)
+                .buttonStyle(.plain)
+            } else {
+                Button(viewModel.isStarting ? "Starting…" : "Mirror") {
+                    viewModel.coordinator?.requestStart()
+                }
+                .disabled(viewModel.isStarting || viewModel.isStopping || viewModel.status != .connectedIdle)
+                .buttonStyle(.plain)
+            }
             Button("Pair…") {
                 showPairing = true
             }
@@ -177,8 +205,10 @@ struct MirroringPanel: View {
         }
     }
 
-    private func navButton(_ symbol: String, title: String) -> some View {
-        Button {} label: {
+    private func navButton(_ symbol: String, title: String, action: QuickAction) -> some View {
+        Button {
+            viewModel.coordinator?.send(action.messages)
+        } label: {
             Image(systemName: symbol)
                 .frame(width: 20, height: 20)
         }

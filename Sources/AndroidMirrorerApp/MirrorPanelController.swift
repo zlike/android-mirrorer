@@ -6,6 +6,7 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
     private let panel: NSPanel
     private let viewModel: MirrorerViewModel
     private weak var statusItem: NSStatusItem?
+    var onVisibilityChanged: ((Bool, Bool) -> Void)?
     private var outsideClickMonitor: Any?
     private var globalClickMonitor: Any?
 
@@ -43,19 +44,23 @@ final class MirrorPanelController: NSObject, NSWindowDelegate {
             positionBelowStatusItem()
         }
         panel.makeKeyAndOrderFront(nil)
+        onVisibilityChanged?(true, viewModel.isPinned)
     }
 
     func close() {
+        guard panel.isVisible else { return }
         if viewModel.isPinned, panel.isVisible {
             saveFloatingFrame()
         }
         panel.orderOut(nil)
+        onVisibilityChanged?(false, viewModel.isPinned)
     }
 
     func windowWillClose(_ notification: Notification) {
         if viewModel.isPinned {
             saveFloatingFrame()
         }
+        onVisibilityChanged?(false, viewModel.isPinned)
     }
 
     func dispose() {

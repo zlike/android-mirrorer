@@ -3,6 +3,8 @@ import SwiftUI
 struct PreferencesView: View {
     @AppStorage("defaultDisplayMode") private var displayMode = DisplayMode.virtual.rawValue
     @AppStorage("adbPathOverride") private var adbPath = ""
+    @AppStorage("compatibilityMode") private var compatibilityMode = false
+    @AppStorage("physicalKeyboard") private var physicalKeyboard = false
 
     var body: some View {
         Form {
@@ -12,6 +14,14 @@ struct PreferencesView: View {
                 }
             }
             TextField("ADB executable path", text: $adbPath, prompt: Text("Detect automatically"))
+            Toggle("Compatibility mode (H.264 and raw audio)", isOn: $compatibilityMode)
+            Toggle("Use physical keyboard (UHID)", isOn: $physicalKeyboard)
+            Text("UHID may be unavailable or target the wrong display on some devices. The SDK fallback has limited text and IME support.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Screen-off controls the phone's physical display, including during virtual-display sessions. A disconnect may prevent restoration.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Text("Wireless pairing requires Android Wireless Debugging to be enabled on the device. Managed-device policies may restrict debugging or screen capture.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

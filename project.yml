@@ -8,6 +8,8 @@ packages:
     path: Packages/ADBKit
   InputMapper:
     path: InputMapper
+  MediaPipeline:
+    path: MediaPipeline
   ScrcpyCore:
     path: ScrcpyCore
 targets:
@@ -21,6 +23,7 @@ targets:
     dependencies:
       - package: ADBKit
       - package: InputMapper
+      - package: MediaPipeline
       - package: ScrcpyCore
     settings:
       base:
