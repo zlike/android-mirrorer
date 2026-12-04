@@ -45,6 +45,9 @@ final class MirrorerViewModel: ObservableObject {
     @Published var devices: [ADBDevice] = []
     @Published var selectedDeviceSerial: String?
     @Published var videoView: NSView?
+    /// Decoded stream size in pixels; follows device rotation.
+    @Published var videoPixelSize: CGSize?
+    @Published var previewSize: CGSize = .zero
     @Published var isStarting = false
     @Published var isStopping = false
     @Published var audioStatus = ""

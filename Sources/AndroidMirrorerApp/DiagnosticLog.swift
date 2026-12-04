@@ -54,6 +54,9 @@ final class DiagnosticLog {
         case sessionFailed = "session.failed"
         case videoReady = "session.video.ready"
         case appLaunchRequested = "session.app_launch.requested"
+        case appResolveStarted = "session.app_resolve.started"
+        case appResolved = "session.app_resolve.succeeded"
+        case appResolveFailed = "session.app_resolve.failed"
         case audioReady = "session.audio.ready"
         case audioUnavailable = "session.audio.unavailable"
         init(stage: QRPairingStage) {
@@ -142,6 +145,13 @@ final class DiagnosticLog {
             case .nativeResolutionFailed: return "pairing_dns_failed"
             case .nativeNoIPv4Address: return "pairing_no_ipv4"
             case .nativeAmbiguousAddress: return "pairing_ipv4_ambiguous"
+            }
+        }
+        if let error = error as? VirtualDisplayApp.ResolutionError {
+            switch error {
+            case .notFound: return "app_not_found"
+            case .ambiguous: return "app_ambiguous"
+            case .listingFailed: return "app_list_failed"
             }
         }
         if let error = error as? ScrcpySessionError {

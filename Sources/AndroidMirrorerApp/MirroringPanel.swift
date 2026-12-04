@@ -17,7 +17,7 @@ struct MirroringPanel: View {
             navigationControls
             footer
         }
-        .frame(minWidth: 340, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
+        .frame(minWidth: 340, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .sheet(isPresented: $showPairing) {
@@ -90,7 +90,8 @@ struct MirroringPanel: View {
     private var displayPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Display", systemImage: "rectangle.on.rectangle")
+                Label(viewModel.hasActiveStream ? "Stop the stream to switch" : "Display",
+                      systemImage: "rectangle.on.rectangle")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -104,11 +105,7 @@ struct MirroringPanel: View {
                 .disabled(viewModel.hasActiveStream || viewModel.isStarting)
                 .help(viewModel.hasActiveStream ? "Stop the stream to switch displays." : "Virtual opens a separate display; Main mirrors the phone screen.")
             }
-            if viewModel.hasActiveStream {
-                Text("Stop the stream to switch between Virtual and Main.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else if viewModel.displayMode == .virtual {
+            if !viewModel.hasActiveStream && viewModel.displayMode == .virtual {
                 TextField("App to open (name or package)", text: $virtualDisplayApp)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11))
@@ -144,6 +141,7 @@ struct MirroringPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.primary.opacity(0.025))
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewModel.previewSize = $0 }
         .padding(.horizontal, 12)
     }
 

@@ -65,7 +65,8 @@ final class StreamCoordinator {
                 ? .virtual(width: 900, height: 1950, dpi: 360) : .main
             configuration.virtualDisplaySystemDecorations = UserDefaults.standard.bool(forKey: VirtualDisplayApp.systemBarsKey)
             pendingStartApp = model.displayMode == .virtual
-                ? VirtualDisplayApp.controlName(UserDefaults.standard.string(forKey: VirtualDisplayApp.appKey)) : nil
+                ? try await resolveStartApp(client: client, serial: serial, server: server) : nil
+            try Task.checkCancellation()
             if UserDefaults.standard.bool(forKey: "compatibilityMode") {
                 configuration.profile = try ScrcpyProfile(
                     videoBitRate: 6_000_000, maxFPS: 60, videoCodec: .h264, audioCodec: .raw
@@ -140,6 +141,7 @@ final class StreamCoordinator {
         frameTask = nil
         errorTask = nil
         model.videoView = nil
+        model.videoPixelSize = nil
         renderer?.clear()
         renderer = nil
         audio?.stop()
@@ -209,6 +211,34 @@ final class StreamCoordinator {
             }
         } catch {
             report(error, generation: activeGeneration)
+        }
+    }
+
+    private func resolveStartApp(client: ADBClient, serial: String, server: URL) async throws -> String? {
+        switch VirtualDisplayApp.request(UserDefaults.standard.string(forKey: VirtualDisplayApp.appKey)) {
+        case nil: return nil
+        case .direct(let name): return name
+        case .label(let name, let forceStop):
+            viewModel?.record(.appResolveStarted)
+            do {
+                let apps: [VirtualDisplayApp.App]
+                do {
+                    apps = try await VirtualDisplayApp.listApps(client: client, serial: serial, serverURL: server)
+                } catch let error as VirtualDisplayApp.ResolutionError {
+                    throw error
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    viewModel?.record(.appResolveFailed, error: error)
+                    throw VirtualDisplayApp.ResolutionError.listingFailed
+                }
+                let package = try VirtualDisplayApp.resolve(name, in: apps)
+                viewModel?.record(.appResolved)
+                return (forceStop ? "+" : "") + package
+            } catch let error as VirtualDisplayApp.ResolutionError {
+                viewModel?.record(.appResolveFailed, error: error)
+                throw error
+            }
         }
     }
 
@@ -288,12 +318,13 @@ final class StreamCoordinator {
                 guard let self, self.activeGeneration == generation else { return }
                 do {
                     try self.renderer?.submit(frame)
+                    let width = CVPixelBufferGetWidth(frame.pixelBuffer)
+                    let height = CVPixelBufferGetHeight(frame.pixelBuffer)
                     if let view = self.viewModel?.videoView as? InputCaptureView {
-                        view.videoSize = (
-                            UInt16(clamping: CVPixelBufferGetWidth(frame.pixelBuffer)),
-                            UInt16(clamping: CVPixelBufferGetHeight(frame.pixelBuffer))
-                        )
+                        view.videoSize = (UInt16(clamping: width), UInt16(clamping: height))
                     }
+                    let pixels = CGSize(width: width, height: height)
+                    if self.viewModel?.videoPixelSize != pixels { self.viewModel?.videoPixelSize = pixels }
                 } catch {
                     self.report(error, generation: generation)
                     return
