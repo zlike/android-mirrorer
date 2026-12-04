@@ -363,6 +363,7 @@ final class MirrorerViewModel: ObservableObject {
         selectedDeviceSerial = nil
         await reconnect?.setApprovedServiceIDs([])
         if let coordinator, coordinator.hasSession {
+            pauseAutomaticMirroring()
             await coordinator.stop(reason: .user)
             guard !coordinator.hasSession else {
                 deviceMessage = "Could not stop the current session. The enrolled device was not forgotten."
