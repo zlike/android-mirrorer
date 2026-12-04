@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let streamCoordinator, streamCoordinator.hasSession else { return .terminateNow }
         Task {
-            await streamCoordinator.stop()
+            await streamCoordinator.stop(reason: .appQuit)
             sender.reply(toApplicationShouldTerminate: !streamCoordinator.hasSession)
         }
         return .terminateLater

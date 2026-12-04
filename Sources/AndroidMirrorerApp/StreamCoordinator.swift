@@ -26,6 +26,22 @@ final class StreamCoordinator {
     private var pendingStartApp: String?
     private var keyboard = AppKitHIDKeyboard()
     private var activeGeneration = UUID()
+    private var statsTask: Task<Void, Never>?
+    private var stats = StreamStats()
+
+    /// Per-interval counters for sanitized `session.stats` diagnostics.
+    private struct StreamStats {
+        var videoPackets = 0
+        var videoBytes = 0
+        var framesDecoded = 0
+        var framesSubmitted = 0
+        var audioPackets = 0
+        var audioUnderruns = 0
+        var audioTrims = 0
+        var lastVideoRead: ContinuousClock.Instant?
+        var maxVideoReadGap: Duration = .zero
+        var maxMainLag: Duration = .zero
+    }
 
     init(viewModel: MirrorerViewModel) {
         self.viewModel = viewModel
@@ -61,6 +77,7 @@ final class StreamCoordinator {
                 Task { @MainActor in self?.report(error, generation: generation) }
             }
             var configuration = ScrcpyConfiguration()
+            configuration.profile = Self.displayLimitedProfile(configuration.profile)
             configuration.display = model.displayMode == .virtual
                 ? .virtual(width: 900, height: 1950, dpi: 360) : .main
             configuration.virtualDisplaySystemDecorations = UserDefaults.standard.bool(forKey: VirtualDisplayApp.systemBarsKey)
@@ -88,6 +105,7 @@ final class StreamCoordinator {
             if physicalKeyboard { send([HIDKeyboard.create]) }
             startVideo(streams.video, generation: generation)
             startAudio(streams.audio, generation: generation)
+            startStats(generation: generation)
         } catch {
             model.record(.sessionCleanupFailed, error: error)
             if let session = self.session {
@@ -108,14 +126,16 @@ final class StreamCoordinator {
         }
     }
 
-    func stop() async {
+    func stop(reason: DiagnosticLog.StopReason) async {
         guard let model = viewModel, !model.isStopping else { return }
         model.isStopping = true
         defer { model.isStopping = false }
         let started = Date()
-        model.record(.sessionStopping)
+        model.record(.sessionStopping, reason: reason)
         idleTask?.cancel()
         idleTask = nil
+        statsTask?.cancel()
+        statsTask = nil
         if let startupTask {
             startupTask.cancel()
             await startupTask.value
@@ -183,7 +203,7 @@ final class StreamCoordinator {
                 }
             }
             guard !Task.isCancelled else { return }
-            await self?.stop()
+            await self?.stop(reason: isPinned ? .windowClosed : .panelHidden)
         }
     }
 
@@ -192,7 +212,7 @@ final class StreamCoordinator {
         viewModel?.record(.sessionDisconnected)
         Task { [weak self] in
             guard let self else { return }
-            await self.stop()
+            await self.stop(reason: .disconnected)
             self.viewModel?.status = .error("The selected ADB transport disconnected.")
         }
     }
@@ -318,6 +338,7 @@ final class StreamCoordinator {
                 guard let self, self.activeGeneration == generation else { return }
                 do {
                     try self.renderer?.submit(frame)
+                    self.stats.framesSubmitted += 1
                     let width = CVPixelBufferGetWidth(frame.pixelBuffer)
                     let height = CVPixelBufferGetHeight(frame.pixelBuffer)
                     if let view = self.viewModel?.videoView as? InputCaptureView {
@@ -349,7 +370,10 @@ final class StreamCoordinator {
                 guard let self, self.activeGeneration == generation else { return }
                 let decoder = try VideoToolboxDecoder(
                     codec: codec,
-                    onFrame: { @Sendable frame in frames.continuation.yield(frame) },
+                    onFrame: { @Sendable frame in
+                        frames.continuation.yield(frame)
+                        Task { @MainActor [weak self] in self?.stats.framesDecoded += 1 }
+                    },
                     onError: { @Sendable error in errors.continuation.yield(error) }
                 )
                 self.decoder = decoder
@@ -359,6 +383,7 @@ final class StreamCoordinator {
                 while !Task.isCancelled {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }
+                    self.noteVideoPacket(bytes: packet.payload.count)
                     if packet.isConfiguration {
                         try decoder.configure(annexB: packet.payload)
                     } else if let pts = packet.ptsMicroseconds, let timestamp = Int64(exactly: pts) {
@@ -388,8 +413,12 @@ final class StreamCoordinator {
                 guard let self, self.activeGeneration == generation else { return }
                 let audio = try AudioPlaybackEngine(codec: audioCodec, onEvent: { [weak self] event in
                     switch event {
-                    case .trimmed: self?.viewModel?.audioStatus = "Audio buffer adjusted"
-                    case .underrun: self?.viewModel?.audioStatus = "Audio buffering"
+                    case .trimmed:
+                        self?.stats.audioTrims += 1
+                        self?.viewModel?.audioStatus = "Audio buffer adjusted"
+                    case .underrun:
+                        self?.stats.audioUnderruns += 1
+                        self?.viewModel?.audioStatus = "Audio buffering"
                     }
                 }) { [weak self] error in
                     Task { @MainActor in self?.report(error, generation: generation) }
@@ -401,6 +430,7 @@ final class StreamCoordinator {
                 while !Task.isCancelled {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }
+                    self.stats.audioPackets += 1
                     if packet.isConfiguration {
                         try audio.configure(packet.payload)
                     } else if let pts = packet.ptsMicroseconds, let timestamp = Int64(exactly: pts) {
@@ -418,13 +448,70 @@ final class StreamCoordinator {
         }
     }
 
+    /// Caps the frame rate at the Mac display's refresh: the renderer draws at most once per
+    /// display cycle, so faster capture only adds encoder, network and decode load.
+    static func displayLimitedProfile(_ profile: ScrcpyProfile, screenFPS: Int? = NSScreen.main?.maximumFramesPerSecond) -> ScrcpyProfile {
+        let limit = UInt16(clamping: min(max(screenFPS ?? 60, 30), 120))
+        guard profile.maxFPS > limit,
+              let limited = try? ScrcpyProfile(videoBitRate: profile.videoBitRate, maxFPS: limit,
+                                               videoCodec: profile.videoCodec, audioCodec: profile.audioCodec,
+                                               videoCodecOptions: profile.videoCodecOptions) else { return profile }
+        return limited
+    }
+
+    private func noteVideoPacket(bytes: Int) {
+        let now = ContinuousClock.now
+        if let last = stats.lastVideoRead { stats.maxVideoReadGap = max(stats.maxVideoReadGap, now - last) }
+        stats.lastVideoRead = now
+        stats.videoPackets += 1
+        stats.videoBytes += bytes
+    }
+
+    private func startStats(generation: UUID) {
+        stats = StreamStats()
+        statsTask?.cancel()
+        statsTask = Task { [weak self] in
+            let interval = Duration.seconds(10)
+            let tick = Duration.milliseconds(100)
+            var elapsed = Duration.zero
+            var lastRendered = self?.renderer?.renderedFrameCount ?? 0
+            while !Task.isCancelled {
+                let before = ContinuousClock.now
+                do { try await Task.sleep(for: tick) } catch { return }
+                guard let self, self.activeGeneration == generation else { return }
+                // Main-actor scheduling delay beyond the requested sleep.
+                let actual = ContinuousClock.now - before
+                self.stats.maxMainLag = max(self.stats.maxMainLag, actual - tick)
+                elapsed += actual
+                guard elapsed >= interval else { continue }
+                let rendered = self.renderer?.renderedFrameCount ?? lastRendered
+                let s = self.stats
+                self.viewModel?.record(.sessionStats, elapsed: Double(elapsed.components.seconds), metrics: [
+                    .videoPackets: s.videoPackets, .videoKilobytes: s.videoBytes / 1024,
+                    .framesDecoded: s.framesDecoded, .framesSubmitted: s.framesSubmitted,
+                    .framesRendered: Int(clamping: rendered &- lastRendered),
+                    .audioPackets: s.audioPackets, .audioUnderruns: s.audioUnderruns, .audioTrims: s.audioTrims,
+                    .maxVideoReadGapMs: Self.milliseconds(s.maxVideoReadGap),
+                    .maxMainLagMs: Self.milliseconds(s.maxMainLag)
+                ])
+                lastRendered = rendered
+                self.stats = StreamStats(lastVideoRead: s.lastVideoRead)
+                elapsed = .zero
+            }
+        }
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds) * 1000 + Int(duration.components.attoseconds / 1_000_000_000_000_000)
+    }
+
     private func report(_ error: Error, generation: UUID) {
         guard activeGeneration == generation else { return }
         viewModel?.record(.sessionFailed, error: error)
         activeGeneration = UUID()
         Task { [weak self] in
             guard let self else { return }
-            await self.stop()
+            await self.stop(reason: .error)
             if self.controlFailure == nil {
                 self.viewModel?.status = .error(error.localizedDescription)
             }

@@ -48,6 +48,7 @@ final class DiagnosticLog {
         case sessionStarted = "session.started"
         case sessionStartFailed = "session.start.failed"
         case sessionStopping = "session.stopping"
+        case sessionStats = "session.stats"
         case sessionStopped = "session.stopped"
         case sessionCleanupFailed = "session.cleanup.failed"
         case sessionDisconnected = "session.disconnected"
@@ -88,8 +89,37 @@ final class DiagnosticLog {
         self.maxBytes = maxBytes
     }
 
-    func record(_ event: Event, error: Error? = nil, elapsed: TimeInterval? = nil) throws {
+    /// Allowlisted categories for why a stream stopped.
+    enum StopReason: String {
+        case user
+        case panelHidden = "panel_hidden"
+        case windowClosed = "window_closed"
+        case disconnected
+        case error
+        case appQuit = "app_quit"
+    }
+
+    /// Allowlisted numeric stream counters; no identifiers or content.
+    enum Metric: String, CaseIterable {
+        case videoPackets = "video_packets"
+        case videoKilobytes = "video_kb"
+        case framesDecoded = "frames_decoded"
+        case framesSubmitted = "frames_submitted"
+        case framesRendered = "frames_rendered"
+        case audioPackets = "audio_packets"
+        case audioUnderruns = "audio_underruns"
+        case audioTrims = "audio_trims"
+        case maxVideoReadGapMs = "max_video_read_gap_ms"
+        case maxMainLagMs = "max_main_lag_ms"
+    }
+
+    func record(_ event: Event, error: Error? = nil, elapsed: TimeInterval? = nil,
+                reason: StopReason? = nil, metrics: [Metric: Int] = [:]) throws {
         var line = "\(ISO8601DateFormatter().string(from: Date())) event=\(event.rawValue)"
+        if let reason { line += " reason=\(reason.rawValue)" }
+        for metric in Metric.allCases {
+            if let value = metrics[metric] { line += " \(metric.rawValue)=\(max(0, value))" }
+        }
         if let error { line += " error=\(Self.errorCategory(error))" }
         if let elapsed, elapsed.isFinite {
             let milliseconds = Int((min(max(elapsed, 0), 86_400) * 1_000).rounded())

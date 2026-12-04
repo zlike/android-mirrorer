@@ -58,7 +58,16 @@ The app writes bounded diagnostic events to
 starts over when full). Settings can reveal the file in Finder. Events contain
 timestamps, fixed event/error categories and operation durations, never raw ADB
 output, QR contents, pairing codes, service names, addresses, identifiers or
-screen content. If logging fails, the panel and pairing sheet display a warning.
+screen content. Stream stops record a fixed reason (`user`, `panel_hidden`,
+`window_closed`, `disconnected`, `error`, `app_quit`). While streaming, a
+`session.stats` line every ~10 s records only counters: packets, kilobytes,
+decoded/submitted/rendered frames, audio underruns/trims, the largest gap between
+video packets and the largest main-thread scheduling delay. If logging fails, the
+panel and pairing sheet display a warning.
+
+Video is drawn at most once per Mac display refresh; newer frames replace
+undrawn ones. The requested capture rate (`max_fps`) is capped at the main
+display's maximum refresh rate (30–120, 60 if unknown).
 
 The default is a virtual display with `stay_awake=false`. Most phone launchers
 do not draw on secondary displays, so a virtual display stays empty unless an

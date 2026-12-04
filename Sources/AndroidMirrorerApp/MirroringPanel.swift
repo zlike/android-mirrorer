@@ -173,7 +173,7 @@ struct MirroringPanel: View {
             Spacer()
             if viewModel.hasActiveStream {
                 Button("Stop") {
-                    Task { await viewModel.coordinator?.stop() }
+                    Task { await viewModel.coordinator?.stop(reason: .user) }
                 }
                 .disabled(viewModel.isStopping)
                 .buttonStyle(.plain)

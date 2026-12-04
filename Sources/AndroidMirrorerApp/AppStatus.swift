@@ -79,9 +79,10 @@ final class MirrorerViewModel: ObservableObject {
         ) ?? .virtual
     }
 
-    func record(_ event: DiagnosticLog.Event, error: Error? = nil, elapsed: TimeInterval? = nil) {
+    func record(_ event: DiagnosticLog.Event, error: Error? = nil, elapsed: TimeInterval? = nil,
+                reason: DiagnosticLog.StopReason? = nil, metrics: [DiagnosticLog.Metric: Int] = [:]) {
         do {
-            try diagnosticLog.record(event, error: error, elapsed: elapsed)
+            try diagnosticLog.record(event, error: error, elapsed: elapsed, reason: reason, metrics: metrics)
             diagnosticWarning = ""
         } catch {
             diagnosticWarning = "Diagnostic logging is unavailable. Check access to ~/Library/Logs/Android Mirrorer."

@@ -77,3 +77,15 @@ private struct FailedPairRunner: ADBCommandRunning {
     model.record(.appStarted)
     #expect(!model.diagnosticWarning.isEmpty)
 }
+
+@MainActor @Test func streamDiagnosticsRecordOnlyReasonAndAllowlistedCounters() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("diagnostics.log")
+    let logger = DiagnosticLog(url: url)
+    try logger.record(.sessionStopping, reason: .panelHidden)
+    try logger.record(.sessionStats, metrics: [.maxMainLagMs: 12, .videoPackets: 600, .audioTrims: -1])
+    let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+    #expect(lines[0].hasSuffix(" event=session.stopping reason=panel_hidden"))
+    #expect(lines[1].hasSuffix(" event=session.stats video_packets=600 audio_trims=0 max_main_lag_ms=12"))
+}

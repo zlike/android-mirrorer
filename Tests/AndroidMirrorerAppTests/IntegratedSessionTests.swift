@@ -123,3 +123,12 @@ func sessionBridgesADBPacketsAudioAndInputWithoutADevice() async throws {
     #expect(commands.contains { $0.contains("--remove") && $0.contains("tcp:2345") })
     #expect(commands.contains { $0.last?.contains("'rm' '-f' '--'") == true })
 }
+
+@MainActor @Test func profileFrameRateIsCappedAtDisplayRefresh() throws {
+    let crisp = ScrcpyProfile.wifiCrisp
+    #expect(StreamCoordinator.displayLimitedProfile(crisp, screenFPS: 60).maxFPS == 60)
+    #expect(StreamCoordinator.displayLimitedProfile(crisp, screenFPS: 120).maxFPS == 120)
+    #expect(StreamCoordinator.displayLimitedProfile(crisp, screenFPS: nil).maxFPS == 60)
+    let limited = StreamCoordinator.displayLimitedProfile(crisp, screenFPS: 60)
+    #expect(limited.videoCodecOptions == crisp.videoCodecOptions && limited.videoBitRate == crisp.videoBitRate)
+}
