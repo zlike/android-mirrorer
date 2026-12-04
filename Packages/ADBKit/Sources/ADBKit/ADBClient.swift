@@ -4,11 +4,15 @@ public struct ADBClient: Sendable {
     public let executable: URL
     private let runner: any ADBCommandRunning
     private let endpointResolver: any PairingEndpointResolving
+    private let serverEndpoint: ADBServerEndpoint?
+    /// Bounds one pairing request to the local ADB server, including the handshake.
+    public static let pairingTimeout: TimeInterval = 60
     /// Bounds native DNS-SD resolution when ADB's cache lacks the pairing service.
     public static let nativeResolutionTimeout: TimeInterval = 5
 
     public init(executable: URL? = nil, runner: any ADBCommandRunning = ADBProcessRunner(),
-                endpointResolver: any PairingEndpointResolving = DNSSDPairingResolver()) throws {
+                endpointResolver: any PairingEndpointResolving = DNSSDPairingResolver(),
+                serverEndpoint: ADBServerEndpoint? = nil) throws {
         if let executable {
             guard FileManager.default.isExecutableFile(atPath: executable.path) else {
                 throw ADBError.executableNotFound
@@ -27,6 +31,7 @@ public struct ADBClient: Sendable {
         }
         self.runner = runner
         self.endpointResolver = endpointResolver
+        self.serverEndpoint = serverEndpoint
     }
 
     @discardableResult
@@ -76,31 +81,26 @@ public struct ADBClient: Sendable {
         guard isUsableIPv4Endpoint(endpoint) else { throw PairingEndpointError.nativeNoIPv4Address }
     }
 
+    /// Sends one `host:pair` request to the local ADB server after `adb start-server`.
+    /// The code travels only over loopback (never argv or logs). Server failures are
+    /// thrown as `ADBPairingFailure`, recovered from the reply the CLI misreads.
+    /// `serverEndpoint` defaults to `ADBServerEndpoint.environment()`.
     @discardableResult
     public func pair(address: String, code: String) async throws -> String {
         try Self.validate(address, label: "pairing address")
         try Self.validate(code, label: "pairing code")
-        guard code.utf8.count <= 256 else { throw ADBError.invalidInput("Pairing code is too long.") }
-        let response: String
-        do {
-            response = try await execute(["pair", address], standardInput: Data((code + "\n").utf8))
-        } catch ADBError.commandFailed(let status, let message) {
-            var diagnostic = message.replacingOccurrences(of: code, with: "[redacted]")
-            if diagnostic.contains("couldn't read status message") {
-                diagnostic += "\nADB did not expose the underlying pairing failure. Verify that Wireless Debugging's pairing dialog is still open and that this is a pairing instance or pairing IP:port, not a connection endpoint."
-            }
-            throw ADBError.commandFailed(status: status, message: diagnostic)
+        // The server splits `host:pair:<code>:<host>` at the first colon.
+        guard code.utf8.count <= 256, !code.contains(":") else {
+            throw ADBError.invalidInput("Pairing code must be at most 256 bytes without colons.")
         }
-        var output = response.replacingOccurrences(of: code, with: "[redacted]")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let prompt = "Enter pairing code:"
-        if output.hasPrefix(prompt) {
-            output = String(output.dropFirst(prompt.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint = try serverEndpoint ?? ADBServerEndpoint.environment()
+        _ = try await execute(["start-server"])
+        let response = try await ADBServerPairing.pair(endpoint: endpoint, host: address, code: code,
+                                                       timeout: Self.pairingTimeout)
+        guard response.hasPrefix("Successfully paired") else {
+            throw ADBPairingFailure.unrecognizedReason
         }
-        guard output.hasPrefix("Successfully paired") else {
-            throw ADBError.commandFailed(status: 0, message: output)
-        }
-        return output
+        return response.replacingOccurrences(of: code, with: "[redacted]")
     }
 
     @discardableResult

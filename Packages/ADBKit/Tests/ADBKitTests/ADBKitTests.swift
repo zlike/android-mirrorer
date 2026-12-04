@@ -245,11 +245,15 @@ import dnssd
     }
 
     @Test func pairDisconnectPushAndFailureResponses() async throws {
-        let paired = RecordingRunner(response: "Enter pairing code: Successfully paired to phone [guid=abc]\n")
-        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: paired)
+        let server = try FakeADBServer(reply: "OKAY" + smartFrame("Successfully paired to phone [guid=abc]"))
+        defer { server.stop() }
+        let paired = RecordingRunner(response: "")
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: paired,
+                                   serverEndpoint: server.endpoint)
         _ = try await client.pair(address: "phone:12345", code: "123456")
-        #expect(paired.arguments == ["pair", "phone:12345"])
-        #expect(paired.standardInput == Data("123456\n".utf8))
+        #expect(paired.arguments == ["start-server"])
+        #expect(paired.standardInput == nil)
+        #expect(server.requests == ["host:pair:123456:phone:12345"])
         try await client.push(serial: "USB", local: URL(fileURLWithPath: "/tmp/server file"), remote: "/data/local/tmp/server")
         #expect(paired.arguments == ["-s", "USB", "push", "/tmp/server file", "/data/local/tmp/server"])
         let disconnected = RecordingRunner(response: "disconnected phone:12345\n")
@@ -258,9 +262,9 @@ import dnssd
         #expect(disconnected.arguments == ["disconnect", "phone:12345"])
 
         let failed = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
-                                  runner: RecordingRunner(response: "Failed: Wrong password or connection was dropped.\n"))
-        await #expect(throws: ADBError.self) { try await failed.pair(address: "phone:12345", code: "123456") }
+                                  runner: RecordingRunner(response: "Failed: synthetic\n"))
         await #expect(throws: ADBError.self) { try await failed.disconnect(address: "phone:12345") }
+        await #expect(throws: ADBError.self) { try await failed.pair(address: "phone:12345", code: "12:34") }
     }
 
     @Test func invalidTimeoutDoesNotLaunch() async throws {
@@ -271,24 +275,18 @@ import dnssd
         }
     }
 
-    @Test func pairingResponseDoesNotExposeSecret() async throws {
-        let failure = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
-                                    runner: RecordingRunner(response: "Failed: synthetic-secret\n"))
-        do {
-            _ = try await failure.pair(address: "studio-synthetic", code: "synthetic-secret")
-            Issue.record("Pairing must fail")
-        } catch {
-            #expect(!error.localizedDescription.contains("synthetic-secret"))
-            #expect(error.localizedDescription.contains("[redacted]"))
-        }
-        let processFailure = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
-                                          runner: PairingFailureRunner())
-        do {
-            _ = try await processFailure.pair(address: "studio-synthetic", code: "synthetic-secret")
-            Issue.record("Pairing process must fail")
-        } catch {
-            #expect(!error.localizedDescription.contains("synthetic-secret"))
-            #expect(error.localizedDescription.contains("[redacted]"))
+    @Test func pairingSuccessRedactsSecretAndEnvironmentEndpointIsExplicit() async throws {
+        let server = try FakeADBServer(reply: "OKAY" + smartFrame("Successfully paired to synthetic-secret"))
+        defer { server.stop() }
+        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                   runner: RecordingRunner(response: ""), serverEndpoint: server.endpoint)
+        let output = try await client.pair(address: "192.0.2.3:34567", code: "synthetic-secret")
+        #expect(output == "Successfully paired to [redacted]")
+        #expect(try ADBServerEndpoint.environment([:]) == ADBServerEndpoint(port: 5037))
+        #expect(try ADBServerEndpoint.environment(["ANDROID_ADB_SERVER_PORT": "5038"]) == ADBServerEndpoint(port: 5038))
+        for environment in [["ANDROID_ADB_SERVER_PORT": "0"], ["ADB_SERVER_SOCKET": "tcp:remote:5037"],
+                            ["ANDROID_ADB_SERVER_ADDRESS": "remote"]] {
+            #expect(throws: ADBError.self) { try ADBServerEndpoint.environment(environment) }
         }
     }
 
@@ -308,16 +306,43 @@ import dnssd
         }
     }
 
-    @Test func pairingProtocolFaultPreservesEvidenceAndExplainsMissingDetail() async throws {
-        let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
-                                  runner: PairingFailureRunner(message: "protocol fault (couldn't read status message)"))
-        do {
-            _ = try await client.pair(address: "studio-synthetic", code: "synthetic-secret")
-            Issue.record("Protocol fault must fail pairing")
-        } catch {
-            #expect(error.localizedDescription.contains("couldn't read status message"))
-            #expect(error.localizedDescription.contains("did not expose the underlying pairing failure"))
-            #expect(!error.localizedDescription.contains("synthetic-secret"))
+    /// The server sends OKAY then FAIL+string; the CLI misreads that as a length.
+    @Test func pairingServerFailuresAreClassifiedWithoutRawReasons() async throws {
+        let cases: [(String, ADBPairingFailure)] = [
+            ("OKAY" + "FAIL" + smartFrame("Failed: Wrong password or connection was dropped."), .wrongPasswordOrConnectionDropped),
+            ("OKAY" + "FAIL" + smartFrame("Failed to parse address for pairing: synthetic-secret 192.0.2.3"), .addressRejected),
+            ("OKAY" + "FAIL" + smartFrame("Invalid port while parsing address [192.0.2.3:0]"), .addressRejected),
+            ("OKAY" + "FAIL" + smartFrame("Failed: unable to create pairing client."), .pairingClientUnavailable),
+            ("OKAY" + "FAIL" + smartFrame("Failed: Unable to start pairing client."), .pairingClientStartFailed),
+            ("OKAY" + "FAIL" + smartFrame(""), .certificateUnavailable),
+            ("OKAY" + "FAIL" + smartFrame("Failed: Successfully paired but server returned unknown response=x"), .unexpectedPeerResponse),
+            ("OKAY" + "FAIL" + smartFrame("synthetic-secret at 192.0.2.3"), .unrecognizedReason),
+            ("OKAY" + smartFrame("Unexpected synthetic-secret"), .unrecognizedReason),
+            ("FAIL" + smartFrame("unknown host service"), .serverRejectedRequest),
+            ("OKAY" + "FAIL" + "00", .serverProtocolViolation),
+            ("NOPE", .serverProtocolViolation),
+        ]
+        for (reply, expected) in cases {
+            let server = try FakeADBServer(reply: reply)
+            defer { server.stop() }
+            let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                       runner: RecordingRunner(response: ""), serverEndpoint: server.endpoint)
+            do {
+                _ = try await client.pair(address: "192.0.2.3:34567", code: "synthetic-secret")
+                Issue.record("Pairing must fail")
+            } catch {
+                #expect(error as? ADBPairingFailure == expected)
+                #expect(!error.localizedDescription.contains("synthetic-secret"))
+                #expect(!error.localizedDescription.contains("192.0.2.3"))
+            }
+        }
+        let closed = try FakeADBServer(reply: "")
+        let port = closed.endpoint
+        closed.stop()
+        let unreachable = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                        runner: RecordingRunner(response: ""), serverEndpoint: port)
+        await #expect(throws: ADBPairingFailure.serverUnreachable) {
+            try await unreachable.pair(address: "192.0.2.3:34567", code: "synthetic-secret")
         }
     }
 
@@ -344,20 +369,24 @@ import dnssd
 
     @Test func servicePairingPrefersADBCacheThenFallsBackToNativeResolution() async throws {
         let service = WirelessService(name: "studio-synthetic", kind: .pairing)
+        let server = try FakeADBServer(reply: "OKAY" + smartFrame("Successfully paired to synthetic endpoint"))
+        defer { server.stop() }
         let cached = PairingCacheRunner()
         let unusedResolver = FakeResolver(result: .failure(PairingEndpointError.nativeResolutionTimedOut))
         let client = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: cached,
-                                   endpointResolver: unusedResolver)
+                                   endpointResolver: unusedResolver, serverEndpoint: server.endpoint)
         _ = try await client.pair(service: service, code: "synthetic-only")
-        #expect(cached.commands == [["mdns", "services"], ["pair", "192.0.2.3:34567"]])
+        #expect(cached.commands == [["mdns", "services"], ["start-server"]])
         #expect(unusedResolver.calls == 0)
 
         let missing = PairingCacheRunner(listing: "List of discovered mdns services\n")
         let resolver = FakeResolver(result: .success("192.0.2.9:40000"))
         let fallback = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: missing,
-                                     endpointResolver: resolver)
+                                     endpointResolver: resolver, serverEndpoint: server.endpoint)
         _ = try await fallback.pair(service: service, code: "synthetic-only")
-        #expect(missing.commands == [["mdns", "services"], ["pair", "192.0.2.9:40000"]])
+        #expect(missing.commands == [["mdns", "services"], ["start-server"]])
+        #expect(server.requests == ["host:pair:synthetic-only:192.0.2.3:34567",
+                                    "host:pair:synthetic-only:192.0.2.9:40000"])
         #expect(resolver.calls == 1)
 
         for failure in [PairingEndpointError.nativeResolutionTimedOut, .nativeAmbiguousAddress] {
@@ -464,12 +493,61 @@ private final class RecordingRunner: ADBCommandRunning, @unchecked Sendable {
     }
 }
 
-private struct PairingFailureRunner: ADBCommandRunning {
-    var message = "Failed: synthetic-secret"
-    func stream(_ command: ADBCommand) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            continuation.finish(throwing: ADBError.commandFailed(status: 1, message: message))
+private func smartFrame(_ value: String) -> String { String(format: "%04x", value.utf8.count) + value }
+
+/// Loopback stand-in for the ADB server smart socket; replies with scripted bytes.
+private final class FakeADBServer: @unchecked Sendable {
+    let endpoint: ADBServerEndpoint
+    private let listener: Int32
+    private let reply: Data
+    private let lock = NSLock()
+    private var storedRequests: [String] = []
+    var requests: [String] { lock.withLock { storedRequests } }
+
+    init(reply: String) throws {
+        self.reply = Data(reply.utf8)
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        self.listener = listener
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, length) == 0 && listen(listener, 4) == 0
+                    && getsockname(listener, $0, &length) == 0
+            }
         }
+        guard bound else { throw ADBError.invalidInput("Fake server failed to bind.") }
+        endpoint = ADBServerEndpoint(port: UInt16(bigEndian: address.sin_port))
+        Thread.detachNewThread { [self] in serve() }
+    }
+
+    func stop() { shutdown(listener, SHUT_RDWR); close(listener) }
+
+    private func serve() {
+        while true {
+            let connection = accept(listener, nil, nil)
+            guard connection >= 0 else { return }
+            if let header = readExactly(connection, 4), let length = Int(header, radix: 16),
+               let request = readExactly(connection, length) {
+                lock.withLock { storedRequests.append(request) }
+                _ = reply.withUnsafeBytes { write(connection, $0.baseAddress, reply.count) }
+            }
+            close(connection)
+        }
+    }
+
+    private func readExactly(_ fd: Int32, _ count: Int) -> String? {
+        var buffer = [UInt8](repeating: 0, count: count)
+        var offset = 0
+        while offset < count {
+            let received = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + offset, count - offset) }
+            guard received > 0 else { return nil }
+            offset += received
+        }
+        return String(decoding: buffer, as: UTF8.self)
     }
 }
 

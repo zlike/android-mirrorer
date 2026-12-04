@@ -48,12 +48,17 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   phone's explicit connection IP:port. Service-name resolution is delegated to
   ADB's mDNS backend. ADB's cache may lag NWBrowser; command failures stay visible.
   Pairing success does not imply the connection service has appeared yet.
-  Some ADB versions mask a server-side pairing failure as
-  `protocol fault (couldn't read status message)`: `pair_service` sends `FAIL`
-  where the CLI's `adb_query` expects a hex length. ADBKit preserves that error and
-  explains the lost detail instead of inventing a cause. The underlying reason
-  cannot be recovered from CLI output; verify the live pairing endpoint before
-  a user-initiated retry. There is no automatic pairing retry.
+  `pair(address:code:)` runs `adb start-server`, then sends one `host:pair` request
+  directly to the local ADB server's loopback smart socket (`ANDROID_ADB_SERVER_PORT`,
+  default 5037; custom/remote server sockets are rejected explicitly). The CLI's
+  `adb_query` misreads the server's `OKAY`, `FAIL`+string reply as a length and
+  reports every failure as `protocol fault (couldn't read status message)`. ADBKit
+  reads the frame correctly and maps AOSP's fixed reasons to `ADBPairingFailure`
+  (wrong code or dropped connection, which ADB itself does not distinguish;
+  address rejected; pairing client create/start failure; certificate failure;
+  unexpected peer response; unrecognized). Raw reasons are never surfaced, since
+  some include the endpoint. The code crosses loopback only, never argv or logs.
+  Pairing is bounded by `ADBClient.pairingTimeout`; there is no automatic retry.
 - Feed complete discovery service snapshots to `WirelessReconnect.update`.
   Set `setApprovedServiceIDs` only for connection services the user has paired or
   explicitly approved. The caller owns persistence and mapping approved device
@@ -72,8 +77,8 @@ Tests use Swift Testing (Xcode 16+/Swift 6+); the library targets macOS 13+.
   scrcpy sessions when the selected transport changes.
 - `shell(serial:arguments:)` takes literal arguments, not shell script fragments.
   It quotes for the remote shell; no host shell is used. Pairing passwords are
-  passed to `adb pair HOST` through a bounded stdin pipe, not argv, and redacted
-  from pairing output/errors. Never log stdin, QR payloads or pairing codes.
+  sent only over the loopback ADB server socket, not argv, and redacted
+  from pairing output. Never log stdin, QR payloads or pairing codes.
 - For scrcpy, `forwardTCP(serial:remote:)` requests `tcp:0` and returns a validated
   `UInt16` port; `removeForward(serial:local:)` tears it down. `launchShell(serial:arguments:)`
   returns an `ADBRunningProcess` after successful local process launch without
