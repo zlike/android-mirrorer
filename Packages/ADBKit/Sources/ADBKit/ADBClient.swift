@@ -93,8 +93,8 @@ public struct ADBClient: Sendable {
         guard code.utf8.count <= 256, !code.contains(":") else {
             throw ADBError.invalidInput("Pairing code must be at most 256 bytes without colons.")
         }
-        let endpoint = try serverEndpoint ?? ADBServerEndpoint.environment()
-        _ = try await execute(["start-server"])
+        let endpoint = try serverEndpointOrEnvironment()
+        try await runStartServer()
         let response = try await ADBServerPairing.pair(endpoint: endpoint, host: address, code: code,
                                                        timeout: Self.pairingTimeout)
         guard response.hasPrefix("Successfully paired") else {
@@ -201,6 +201,12 @@ public struct ADBClient: Sendable {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    func serverEndpointOrEnvironment() throws -> ADBServerEndpoint {
+        try serverEndpoint ?? ADBServerEndpoint.environment()
+    }
+
+    func runStartServer() async throws { _ = try await execute(["start-server"]) }
 
     private func execute(_ arguments: [String], timeout: TimeInterval = 30, standardInput: Data? = nil) async throws -> String {
         var data = Data()

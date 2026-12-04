@@ -128,3 +128,20 @@ device validation; unit tests do not establish those properties.
   command syntax, `ADB_MDNS_AUTO_CONNECT`, and libusb's omission of `usb:` metadata.
 - [Apple NWBrowser](https://developer.apple.com/documentation/network/nwbrowser):
   event-driven Bonjour browsing.
+
+## Pairing-failure diagnostics
+
+`pairingClientStartFailed` means the ADB server's `network_connect` to the phone's pairing port failed
+(AOSP `client/pairing/pairing_client.cpp`). The reply carries no errno, so ADBKit offers two privacy-safe probes:
+
+- `ADBClient.startServer()` returns `.startedByThisProcess` or `.alreadyRunning`. On macOS the server's Local
+  Network privilege is attributed to the process that launched it (TN3179). A server started by another app,
+  or by an older ad-hoc build, may be denied even though this app's Bonjour browsing works.
+- `ADBServerDiagnostics.lastPairingConnectFailure(logURL:)` reads the server log tail
+  (`ANDROID_ADB_LOG_PATH`, else `$TMPDIR/adb.<uid>.log` in the server's environment). It returns only a
+  `PairingConnectFailure` category; endpoints and raw lines are never returned. It may be unreadable from a
+  sandboxed app.
+
+Interpretation: `connectionRefused` → pairing dialog closed or stale port; `noRouteToHost`/`permissionDenied`
+→ possible Local Network denial of the server (unverified mapping) or a network path problem; `timedOut` needs ~10 s.
+ADBKit never restarts a shared ADB server on its own.

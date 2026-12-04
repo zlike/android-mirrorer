@@ -346,6 +346,41 @@ import dnssd
         }
     }
 
+    @Test func serverLogClassifiesOnlyLatestConnectErrno() throws {
+        let line = { (reason: String) in
+            "12-03 21:00:00.000  1  2 E adb     : pairing_client.cpp:133 Failed to start pairing connection client [failed to connect to '192.0.2.3:34567': \(reason)]"
+        }
+        #expect(ADBServerDiagnostics.classifyLastPairingConnectFailure(in: "--- adb starting ---\n") == nil)
+        let cases: [(String, PairingConnectFailure)] = [
+            ("Connection refused", .connectionRefused), ("No route to host", .noRouteToHost),
+            ("Operation timed out", .timedOut), ("Network is unreachable", .networkUnreachable),
+            ("Host is down", .hostDown), ("Operation not permitted", .permissionDenied),
+            ("synthetic unexpected", .other),
+        ]
+        for (reason, expected) in cases {
+            #expect(ADBServerDiagnostics.classifyLastPairingConnectFailure(in: line("Connection refused") + "\n" + line(reason)) == expected)
+        }
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("adbkit-\(UUID().uuidString).log")
+        try (String(repeating: "x", count: 1000) + "\n" + line("No route to host") + "\n").write(to: log, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: log) }
+        #expect(try ADBServerDiagnostics.lastPairingConnectFailure(logURL: log, maxBytes: 300) == .noRouteToHost)
+        #expect(ADBServerDiagnostics.defaultLogURL(environment: ["TMPDIR": "/synthetic"]).path == "/synthetic/adb.\(getuid()).log")
+        #expect(ADBServerDiagnostics.defaultLogURL(environment: ["ANDROID_ADB_LOG_PATH": "/synthetic/a.log"]).path == "/synthetic/a.log")
+    }
+
+    @Test func startServerReportsWhetherServerWasAlreadyListening() async throws {
+        let server = try FakeADBServer(reply: "")
+        let running = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                    runner: RecordingRunner(response: ""), serverEndpoint: server.endpoint)
+        #expect(try await running.startServer() == .alreadyRunning)
+        let port = server.endpoint
+        server.stop()
+        let runner = RecordingRunner(response: "")
+        let stopped = try ADBClient(executable: URL(fileURLWithPath: "/usr/bin/true"), runner: runner, serverEndpoint: port)
+        #expect(try await stopped.startServer() == .startedByThisProcess)
+        #expect(runner.arguments == ["start-server"])
+    }
+
     @Test func pairingCacheResolutionDistinguishesAbsentUnusableAndAmbiguous() throws {
         let service = WirelessService(name: "studio-synthetic", kind: .pairing)
         let listing = """
@@ -524,12 +559,32 @@ private final class FakeADBServer: @unchecked Sendable {
         Thread.detachNewThread { [self] in serve() }
     }
 
-    func stop() { shutdown(listener, SHUT_RDWR); close(listener) }
+    private var stopped = false
+    private let closed = DispatchSemaphore(value: 0)
+
+    /// The serving thread owns closing the listener, so its fd number cannot be reused under it.
+    func stop() {
+        let first = lock.withLock { () -> Bool in
+            defer { stopped = true }
+            return !stopped
+        }
+        guard first else { return }
+        _ = ADBServerDiagnostics.isAcceptingConnections(endpoint)
+        closed.wait()
+    }
 
     private func serve() {
+        defer {
+            close(listener)
+            closed.signal()
+        }
         while true {
             let connection = accept(listener, nil, nil)
             guard connection >= 0 else { return }
+            if lock.withLock({ stopped }) {
+                close(connection)
+                return
+            }
             if let header = readExactly(connection, 4), let length = Int(header, radix: 16),
                let request = readExactly(connection, length) {
                 lock.withLock { storedRequests.append(request) }
