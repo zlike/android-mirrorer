@@ -111,6 +111,9 @@ final class DiagnosticLog {
         case audioTrims = "audio_trims"
         case maxVideoReadGapMs = "max_video_read_gap_ms"
         case maxMainLagMs = "max_main_lag_ms"
+        case maxVideoQueueDelayMs = "max_video_queue_delay_ms"
+        case maxAudioQueueDelayMs = "max_audio_queue_delay_ms"
+        case maxFPS = "max_fps"
     }
 
     func record(_ event: Event, error: Error? = nil, elapsed: TimeInterval? = nil,

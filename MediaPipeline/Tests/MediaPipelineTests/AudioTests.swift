@@ -74,9 +74,38 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(policy.targetDuration, 0.030, accuracy: 0.00001)
         policy.observe(ptsMicroseconds: 2_000_000, arrival: 2.150)
         XCTAssertGreaterThan(policy.targetDuration, 0.030)
-        XCTAssertLessThanOrEqual(policy.targetDuration, 0.060)
-        XCTAssertFalse(policy.shouldTrim(queuedFrames: 3840, incomingFrames: 960))
-        XCTAssertTrue(policy.shouldTrim(queuedFrames: 3841, incomingFrames: 960))
+        XCTAssertLessThanOrEqual(policy.targetDuration, 0.200)
+    }
+
+    func testIdealArrivalTrimsOnlyBeyondTargetPlusHeadroom() {
+        let policy = AudioJitterPolicy()
+        // 30 ms target (1440 frames) + 100 ms headroom.
+        XCTAssertFalse(policy.shouldTrim(queuedFrames: 5280, incomingFrames: 960))
+        XCTAssertTrue(policy.shouldTrim(queuedFrames: 5281, incomingFrames: 960))
+    }
+
+    func testBurstyWiFiArrivalRaisesTargetSoBurstsDoNotTrim() {
+        var policy = AudioJitterPolicy()
+        // 20 ms packets delivered in bursts every 100 ms.
+        var queued = 0.0
+        var lastArrival = 0.0
+        var playing = false
+        var trims = 0
+        for index in 0..<500 {
+            let pts = Double(index) * 0.020
+            let arrival = (Double(Int(pts / 0.100)) + 1) * 0.100
+            if playing { queued = max(0, queued - (arrival - lastArrival)) }
+            lastArrival = arrival
+            policy.observe(ptsMicroseconds: Int64(index * 20_000), arrival: arrival)
+            if policy.shouldTrim(queuedFrames: Int(queued * 48_000), incomingFrames: 960) {
+                trims += 1
+            } else {
+                queued += 0.020
+            }
+            if !playing, queued >= policy.targetDuration { playing = true }
+        }
+        XCTAssertGreaterThanOrEqual(policy.targetDuration, 0.100)
+        XCTAssertLessThanOrEqual(trims, 2)
     }
 }
 

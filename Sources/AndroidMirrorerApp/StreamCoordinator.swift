@@ -41,6 +41,26 @@ final class StreamCoordinator {
         var lastVideoRead: ContinuousClock.Instant?
         var maxVideoReadGap: Duration = .zero
         var maxMainLag: Duration = .zero
+        var maxVideoQueueDelay = 0
+        var maxAudioQueueDelay = 0
+    }
+
+    /// Estimates queueing between device capture and Mac arrival without clock sync: the
+    /// smallest observed (arrival - capture PTS) is the baseline; excess over it is delay added
+    /// by the encoder, ADB transport or Wi-Fi (and grows if the bitrate is unsustainable).
+    struct QueueDelayEstimator {
+        private var baseline: Int64?
+        mutating func excessMilliseconds(ptsMicroseconds: Int64, arrivalMicroseconds: Int64) -> Int {
+            let offset = arrivalMicroseconds - ptsMicroseconds
+            baseline = min(baseline ?? offset, offset)
+            return Int((offset - (baseline ?? offset)) / 1000)
+        }
+    }
+    private var videoDelay = QueueDelayEstimator()
+    private var audioDelay = QueueDelayEstimator()
+
+    private static func uptimeMicroseconds() -> Int64 {
+        Int64(ProcessInfo.processInfo.systemUptime * 1_000_000)
     }
 
     init(viewModel: MirrorerViewModel) {
@@ -99,7 +119,8 @@ final class StreamCoordinator {
             model.videoView = InputCaptureView(renderer: renderer.view, coordinator: self)
             model.selectedDeviceName = streams.deviceName
             model.status = .streaming
-            model.record(.sessionStarted, elapsed: Date().timeIntervalSince(started))
+            model.record(.sessionStarted, elapsed: Date().timeIntervalSince(started),
+                         metrics: [.maxFPS: Int(configuration.profile.maxFPS)])
             physicalKeyboard = UserDefaults.standard.bool(forKey: "physicalKeyboard")
             beginControl(streams.control, generation: generation)
             if physicalKeyboard { send([HIDKeyboard.create]) }
@@ -384,6 +405,10 @@ final class StreamCoordinator {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }
                     self.noteVideoPacket(bytes: packet.payload.count)
+                    if !packet.isConfiguration, let pts = packet.ptsMicroseconds, let value = Int64(exactly: pts) {
+                        let excess = self.videoDelay.excessMilliseconds(ptsMicroseconds: value, arrivalMicroseconds: Self.uptimeMicroseconds())
+                        self.stats.maxVideoQueueDelay = max(self.stats.maxVideoQueueDelay, excess)
+                    }
                     if packet.isConfiguration {
                         try decoder.configure(annexB: packet.payload)
                     } else if let pts = packet.ptsMicroseconds, let timestamp = Int64(exactly: pts) {
@@ -431,6 +456,10 @@ final class StreamCoordinator {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }
                     self.stats.audioPackets += 1
+                    if !packet.isConfiguration, let pts = packet.ptsMicroseconds, let value = Int64(exactly: pts) {
+                        let excess = self.audioDelay.excessMilliseconds(ptsMicroseconds: value, arrivalMicroseconds: Self.uptimeMicroseconds())
+                        self.stats.maxAudioQueueDelay = max(self.stats.maxAudioQueueDelay, excess)
+                    }
                     if packet.isConfiguration {
                         try audio.configure(packet.payload)
                     } else if let pts = packet.ptsMicroseconds, let timestamp = Int64(exactly: pts) {
@@ -469,6 +498,8 @@ final class StreamCoordinator {
 
     private func startStats(generation: UUID) {
         stats = StreamStats()
+        videoDelay = QueueDelayEstimator()
+        audioDelay = QueueDelayEstimator()
         statsTask?.cancel()
         statsTask = Task { [weak self] in
             let interval = Duration.seconds(10)
@@ -492,7 +523,8 @@ final class StreamCoordinator {
                     .framesRendered: Int(clamping: rendered &- lastRendered),
                     .audioPackets: s.audioPackets, .audioUnderruns: s.audioUnderruns, .audioTrims: s.audioTrims,
                     .maxVideoReadGapMs: Self.milliseconds(s.maxVideoReadGap),
-                    .maxMainLagMs: Self.milliseconds(s.maxMainLag)
+                    .maxMainLagMs: Self.milliseconds(s.maxMainLag),
+                    .maxVideoQueueDelayMs: s.maxVideoQueueDelay, .maxAudioQueueDelayMs: s.maxAudioQueueDelay
                 ])
                 lastRendered = rendered
                 self.stats = StreamStats(lastVideoRead: s.lastVideoRead)

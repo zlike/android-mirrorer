@@ -65,17 +65,12 @@ public final class AudioPlaybackEngine {
         policy.observe(ptsMicroseconds: presentationTimeMicroseconds, arrival: ProcessInfo.processInfo.systemUptime)
         lastPTS = presentationTimeMicroseconds
         guard decoded.frameLength > 0 else { return } // Opus pre-skip can consume an initial packet.
-        var buffer = decoded
+        let buffer = decoded
         if policy.shouldTrim(queuedFrames: queuedFrames, incomingFrames: Int(buffer.frameLength)) {
-            var dropped = queuedFrames
-            flush()
-            let keep = min(Int(buffer.frameLength), policy.targetFrames)
-            let discard = Int(buffer.frameLength) - keep
-            if discard > 0 {
-                buffer = try suffix(buffer, frames: keep)
-                dropped += discard
-            }
-            onEvent(.trimmed(frameCount: dropped))
+            // Drop only the incoming packet: flushing the queue and stopping the player turned
+            // every Wi-Fi arrival burst into an audible gap.
+            onEvent(.trimmed(frameCount: Int(buffer.frameLength)))
+            return
         }
         let frames = Int(buffer.frameLength)
         let scheduledGeneration = generation
@@ -103,26 +98,15 @@ public final class AudioPlaybackEngine {
         player.stop()
         queuedFrames = 0
     }
-
-    private func suffix(_ buffer: AVAudioPCMBuffer, frames: Int) throws -> AVAudioPCMBuffer {
-        guard let tail = AVAudioPCMBuffer(pcmFormat: decoder.outputFormat, frameCapacity: AVAudioFrameCount(frames)),
-              let source = buffer.floatChannelData, let destination = tail.floatChannelData else {
-            throw MediaPipelineError.unavailable("audio drift-trim buffer")
-        }
-        let offset = Int(buffer.frameLength) - frames
-        for channel in 0..<2 {
-            destination[channel].update(from: source[channel] + offset, count: frames)
-        }
-        tail.frameLength = AVAudioFrameCount(frames)
-        return tail
-    }
 }
 
 struct AudioJitterPolicy {
     private var lastPTS: Int64?
     private var lastArrival: TimeInterval?
     private var jitter: TimeInterval = 0
-    var targetDuration: TimeInterval { 0.030 + min(0.030, jitter * 4) }
+    // Wi-Fi power saving commonly delivers packets in ~100-200 ms bursts; the target must cover
+    // a burst or every burst ends in an underrun or trim.
+    var targetDuration: TimeInterval { 0.030 + min(0.170, jitter * 4) }
     var targetFrames: Int { Int((targetDuration * 48_000).rounded(.up)) }
 
     mutating func observe(ptsMicroseconds: Int64, arrival: TimeInterval) {
@@ -135,7 +119,8 @@ struct AudioJitterPolicy {
         lastArrival = arrival
     }
 
+    /// Bounds latency growth (clock drift) at the target plus at least 100 ms of headroom.
     func shouldTrim(queuedFrames: Int, incomingFrames: Int) -> Bool {
-        queuedFrames + incomingFrames > 4800
+        queuedFrames + incomingFrames > targetFrames + max(4800, targetFrames)
     }
 }

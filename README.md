@@ -62,7 +62,9 @@ screen content. Stream stops record a fixed reason (`user`, `panel_hidden`,
 `window_closed`, `disconnected`, `error`, `app_quit`). While streaming, a
 `session.stats` line every ~10 s records only counters: packets, kilobytes,
 decoded/submitted/rendered frames, audio underruns/trims, the largest gap between
-video packets and the largest main-thread scheduling delay. If logging fails, the
+video packets, the largest main-thread scheduling delay, and the largest
+audio/video queueing delay (packet arrival minus capture timestamp, relative to
+the session's fastest packet; no clock sync, so it excludes the baseline latency). If logging fails, the
 panel and pairing sheet display a warning.
 
 Video is drawn at most once per Mac display refresh; newer frames replace

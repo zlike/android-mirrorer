@@ -132,3 +132,11 @@ func sessionBridgesADBPacketsAudioAndInputWithoutADevice() async throws {
     let limited = StreamCoordinator.displayLimitedProfile(crisp, screenFPS: 60)
     #expect(limited.videoCodecOptions == crisp.videoCodecOptions && limited.videoBitRate == crisp.videoBitRate)
 }
+
+@Test func queueDelayIsMeasuredAgainstTheFastestObservedPacket() {
+    var estimator = StreamCoordinator.QueueDelayEstimator()
+    #expect(estimator.excessMilliseconds(ptsMicroseconds: 0, arrivalMicroseconds: 5_050_000) == 0)
+    #expect(estimator.excessMilliseconds(ptsMicroseconds: 20_000, arrivalMicroseconds: 5_250_000) == 180)
+    #expect(estimator.excessMilliseconds(ptsMicroseconds: 40_000, arrivalMicroseconds: 5_060_000) == 0)
+    #expect(estimator.excessMilliseconds(ptsMicroseconds: 60_000, arrivalMicroseconds: 5_120_000) == 40)
+}
