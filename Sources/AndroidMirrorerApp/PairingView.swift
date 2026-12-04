@@ -55,6 +55,7 @@ struct PairingView: View {
                     .font(.caption)
             } else {
                 Button("Show pairing QR code") {
+                    viewModel.record(.qrCreated)
                     qr = QRPairing.generate()
                 }
                 .disabled(isWorking || viewModel.adbClient == nil)
@@ -89,6 +90,12 @@ struct PairingView: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !viewModel.diagnosticWarning.isEmpty {
+                Text(viewModel.diagnosticWarning)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }
@@ -101,11 +108,15 @@ struct PairingView: View {
         guard let client = viewModel.adbClient else { return }
         isWorking = true
         defer { isWorking = false }
+        let started = Date()
+        viewModel.record(.codePairStarted)
         do {
             _ = try await client.pair(address: pairingAddress, code: pairingCode)
+            viewModel.record(.codePairSucceeded, elapsed: Date().timeIntervalSince(started))
             pairingCode = ""
             status = "Paired. Connect using the Wireless Debugging connection address."
         } catch {
+            viewModel.record(.codePairFailed, error: error, elapsed: Date().timeIntervalSince(started))
             status = error.localizedDescription
         }
     }
@@ -118,13 +129,17 @@ struct PairingView: View {
         guard let client = viewModel.adbClient else { return }
         isWorking = true
         defer { isWorking = false }
+        let started = Date()
+        viewModel.record(.connectStarted)
         do {
             _ = try await client.connect(address: address)
+            viewModel.record(.connectSucceeded, elapsed: Date().timeIntervalSince(started))
             if rememberService, let service {
                 viewModel.rememberWirelessService(service)
             }
             status = "Connected. Select the device in the panel."
         } catch {
+            viewModel.record(.connectFailed, error: error, elapsed: Date().timeIntervalSince(started))
             status = error.localizedDescription
         }
     }
@@ -135,10 +150,15 @@ struct PairingView: View {
         self.qr = nil
         isWorking = true
         defer { isWorking = false }
+        let started = Date()
+        viewModel.record(.qrServiceMatched)
+        viewModel.record(.qrPairStarted)
         do {
             _ = try await client.pair(address: service.adbAddress, code: qr.password)
+            viewModel.record(.qrPairSucceeded, elapsed: Date().timeIntervalSince(started))
             status = "Paired. Choose the advertised connection or enter its address."
         } catch {
+            viewModel.record(.qrPairFailed, error: error, elapsed: Date().timeIntervalSince(started))
             status = error.localizedDescription
         }
     }

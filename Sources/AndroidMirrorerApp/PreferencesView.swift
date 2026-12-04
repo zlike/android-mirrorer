@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct PreferencesView: View {
@@ -25,6 +26,12 @@ struct PreferencesView: View {
             Text("Wireless pairing requires Android Wireless Debugging to be enabled on the device. Managed-device policies may restrict debugging or screen capture.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Text("Diagnostics: ~/Library/Logs/Android Mirrorer/diagnostics.log")
+                .font(.caption)
+                .textSelection(.enabled)
+            Button("Show diagnostics in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([DiagnosticLog.defaultURL])
+            }
         }
         .padding(20)
         .frame(width: 420)

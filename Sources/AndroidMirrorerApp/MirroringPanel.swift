@@ -39,6 +39,12 @@ struct MirroringPanel: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            if !viewModel.diagnosticWarning.isEmpty {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .help(viewModel.diagnosticWarning)
+                    .accessibilityLabel(viewModel.diagnosticWarning)
+            }
             if !viewModel.devices.isEmpty {
                 Menu {
                     ForEach(viewModel.devices, id: \.serial) { device in

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        viewModel.record(.appStarted)
         configureStatusItem()
         let coordinator = StreamCoordinator(viewModel: viewModel)
         streamCoordinator = coordinator

@@ -48,6 +48,8 @@ final class StreamCoordinator {
               model.devices.contains(where: { $0.serial == serial && $0.isReady }) else { return }
         model.isStarting = true
         defer { model.isStarting = false }
+        let started = Date()
+        model.record(model.displayMode == .virtual ? .sessionStartingVirtual : .sessionStartingMain)
         let generation = UUID()
         activeGeneration = generation
         do {
@@ -75,12 +77,14 @@ final class StreamCoordinator {
             model.videoView = InputCaptureView(renderer: renderer.view, coordinator: self)
             model.selectedDeviceName = streams.deviceName
             model.status = .streaming
+            model.record(.sessionStarted, elapsed: Date().timeIntervalSince(started))
             physicalKeyboard = UserDefaults.standard.bool(forKey: "physicalKeyboard")
             beginControl(streams.control, generation: generation)
             if physicalKeyboard { send([HIDKeyboard.create]) }
             startVideo(streams.video, generation: generation)
             startAudio(streams.audio, generation: generation)
         } catch {
+            model.record(.sessionCleanupFailed, error: error)
             if let session = self.session {
                 do {
                     try await session.stop()
@@ -93,6 +97,7 @@ final class StreamCoordinator {
             if error is CancellationError {
                 model.refreshDeviceStatus()
             } else {
+                model.record(.sessionStartFailed, error: error, elapsed: Date().timeIntervalSince(started))
                 model.status = .error(error.localizedDescription)
             }
         }
@@ -102,6 +107,8 @@ final class StreamCoordinator {
         guard let model = viewModel, !model.isStopping else { return }
         model.isStopping = true
         defer { model.isStopping = false }
+        let started = Date()
+        model.record(.sessionStopping)
         idleTask?.cancel()
         idleTask = nil
         if let startupTask {
@@ -142,6 +149,7 @@ final class StreamCoordinator {
                 try await session.stop()
                 self.session = nil
             } catch {
+                model.record(.sessionCleanupFailed, error: error, elapsed: Date().timeIntervalSince(started))
                 model.status = .error("Cleanup failed: \(error.localizedDescription)")
                 return
             }
@@ -152,6 +160,7 @@ final class StreamCoordinator {
             return
         }
         model.refreshDeviceStatus()
+        model.record(.sessionStopped, elapsed: Date().timeIntervalSince(started))
     }
 
     func panelVisibilityChanged(isVisible: Bool, isPinned: Bool) {
@@ -173,6 +182,7 @@ final class StreamCoordinator {
 
     func deviceDisconnected() {
         guard hasSession else { return }
+        viewModel?.record(.sessionDisconnected)
         Task { [weak self] in
             guard let self else { return }
             await self.stop()
@@ -293,6 +303,7 @@ final class StreamCoordinator {
                     onError: { @Sendable error in errors.continuation.yield(error) }
                 )
                 self.decoder = decoder
+                self.viewModel?.record(.videoReady)
                 while !Task.isCancelled {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }
@@ -334,6 +345,7 @@ final class StreamCoordinator {
                 self.audio = audio
                 audio.isMuted = self.viewModel?.isMuted ?? false
                 try audio.start()
+                self.viewModel?.record(.audioReady)
                 while !Task.isCancelled {
                     let packet = try await reader.readPacket()
                     guard self.activeGeneration == generation else { return }
@@ -346,6 +358,7 @@ final class StreamCoordinator {
                     }
                 }
             } catch ScrcpyProtocolError.streamDisabled {
+                self?.viewModel?.record(.audioUnavailable)
                 self?.viewModel?.audioStatus = "Audio unavailable on this device"
             } catch {
                 if !Task.isCancelled { self?.report(error, generation: generation) }
@@ -355,6 +368,7 @@ final class StreamCoordinator {
 
     private func report(_ error: Error, generation: UUID) {
         guard activeGeneration == generation else { return }
+        viewModel?.record(.sessionFailed, error: error)
         activeGeneration = UUID()
         Task { [weak self] in
             guard let self else { return }

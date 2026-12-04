@@ -50,6 +50,7 @@ final class MirrorerViewModel: ObservableObject {
     @Published var audioStatus = ""
     @Published var wirelessServices: [WirelessService] = []
     @Published var wirelessStatus = ""
+    @Published var diagnosticWarning = ""
     weak var coordinator: StreamCoordinator?
     private(set) var adbClient: ADBClient?
     private var trackingTask: Task<Void, Never>?
@@ -57,13 +58,24 @@ final class MirrorerViewModel: ObservableObject {
     private var reconnectEventsTask: Task<Void, Never>?
     private var reconnect: WirelessReconnect?
     private let defaults: UserDefaults
+    private let diagnosticLog: DiagnosticLog
     private let approvedServicesKey = "approvedWirelessServiceIDs"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, diagnosticLog: DiagnosticLog = DiagnosticLog()) {
         self.defaults = defaults
+        self.diagnosticLog = diagnosticLog
         displayMode = DisplayMode(
             rawValue: defaults.string(forKey: "defaultDisplayMode") ?? DisplayMode.virtual.rawValue
         ) ?? .virtual
+    }
+
+    func record(_ event: DiagnosticLog.Event, error: Error? = nil, elapsed: TimeInterval? = nil) {
+        do {
+            try diagnosticLog.record(event, error: error, elapsed: elapsed)
+            diagnosticWarning = ""
+        } catch {
+            diagnosticWarning = "Diagnostic logging is unavailable. Check access to ~/Library/Logs/Android Mirrorer."
+        }
     }
 
     var hasActiveStream: Bool {
@@ -72,6 +84,7 @@ final class MirrorerViewModel: ObservableObject {
 
     func startDeviceTracking() {
         guard trackingTask == nil else { return }
+        record(.trackingStarted)
         do {
             let path = defaults.string(forKey: "adbPathOverride") ?? ""
             let client = try ADBClient(executable: path.isEmpty ? nil : URL(fileURLWithPath: path))
@@ -88,10 +101,12 @@ final class MirrorerViewModel: ObservableObject {
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     self.trackingTask = nil
+                    self.record(.trackingFailed, error: error)
                     self.status = .error(error.localizedDescription)
                 }
             }
         } catch {
+            record(.trackingFailed, error: error)
             status = .error(error.localizedDescription)
         }
     }
@@ -108,6 +123,7 @@ final class MirrorerViewModel: ObservableObject {
 
     func startWirelessDiscovery() {
         guard wirelessTask == nil, let client = adbClient else { return }
+        record(.discoveryStarted)
         let reconnect = WirelessReconnect(client: client)
         self.reconnect = reconnect
         let approved = approvedWirelessIDs
@@ -115,10 +131,18 @@ final class MirrorerViewModel: ObservableObject {
             for await event in reconnect.events {
                 guard let self else { return }
                 switch event {
-                case .connecting(_, let attempt): self.wirelessStatus = "Reconnecting over Wi-Fi (attempt \(attempt))."
-                case .connected: self.wirelessStatus = "Wi-Fi connection established."
-                case .failed(_, _, let reason): self.wirelessStatus = "Wi-Fi reconnect failed: \(reason)"
-                case .exhausted: self.wirelessStatus = "Wi-Fi reconnect paused until the service changes."
+                case .connecting(_, let attempt):
+                    self.record(.reconnectStarted)
+                    self.wirelessStatus = "Reconnecting over Wi-Fi (attempt \(attempt))."
+                case .connected:
+                    self.record(.reconnectSucceeded)
+                    self.wirelessStatus = "Wi-Fi connection established."
+                case .failed(_, _, let reason):
+                    self.record(.reconnectFailed)
+                    self.wirelessStatus = "Wi-Fi reconnect failed: \(reason)"
+                case .exhausted:
+                    self.record(.reconnectExhausted)
+                    self.wirelessStatus = "Wi-Fi reconnect paused until the service changes."
                 }
             }
         }
@@ -131,14 +155,17 @@ final class MirrorerViewModel: ObservableObject {
                     case .services(let services):
                         self.wirelessServices = services
                         await reconnect.update(services)
-                    case .waiting(_, let reason):
+                    case .waiting(let kind, let reason):
+                        self.record(kind == .pairing ? .pairingDiscoveryWaiting : .connectDiscoveryWaiting)
                         self.wirelessStatus = "Wireless discovery is waiting: \(reason)"
-                    case .ready:
+                    case .ready(let kind):
+                        self.record(kind == .pairing ? .pairingDiscoveryReady : .connectDiscoveryReady)
                         self.wirelessStatus = ""
                     }
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }
+                self.record(.discoveryFailed, error: error)
                 self.wirelessStatus = "Wireless discovery failed: \(error.localizedDescription)"
                 self.wirelessTask = nil
                 self.reconnectEventsTask?.cancel()

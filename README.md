@@ -44,6 +44,13 @@ Wi-Fi service remembers its ID and retries that approved service as it appears
 while the app runs. Use **Forget remembered Wi-Fi services** to revoke this
 app's reconnect approvals. ADB's shared server has independent reconnect behavior.
 
+The app writes bounded diagnostic events to
+`~/Library/Logs/Android Mirrorer/diagnostics.log` (up to 256 KiB; the log
+starts over when full). Settings can reveal the file in Finder. Events contain
+timestamps, fixed event/error categories and operation durations, never raw ADB
+output, QR contents, pairing codes, service names, addresses, identifiers or
+screen content. If logging fails, the panel and pairing sheet display a warning.
+
 The default is a virtual display with `stay_awake=false`. Some devices have no
 launcher on that display, so it may appear blank. Main display mirroring can be
 selected before starting. The server may wake the physical display on startup;
