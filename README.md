@@ -27,8 +27,8 @@ Debugging. Pairing still requires the user to enable Wireless Debugging on the
 device. Organization-managed devices may prohibit debugging or screen capture;
 the app does not bypass those policies.
 
-The current app requires manual selection when both USB and Wi-Fi transports
-are present; it does not yet switch an active stream automatically between them.
+The app uses one explicitly enrolled ADB transport. USB and Wi-Fi transports,
+even for the same phone, are not switched automatically.
 
 ## Device test
 
@@ -38,11 +38,28 @@ enable USB debugging and accept the device's authorization prompt. In the app,
 choose **Pair…**, scan its QR code using the phone's Wireless Debugging pairing
 screen, or enter the pairing address and code locally. Choose the advertised
 connection or enter the separate connection IP:port. Do not share pairing codes
-or QR images. Select the connected device and choose **Mirror**.
-When the reconnect checkbox is enabled, explicitly connecting to an advertised
-Wi-Fi service remembers its ID and retries that approved service as it appears
-while the app runs. Use **Forget remembered Wi-Fi services** to revoke this
-app's reconnect approvals. ADB's shared server has independent reconnect behavior.
+or QR images. Explicitly enroll one connected transport in the panel and choose
+**Mirror**. When the enrolled phone becomes ready after the app starts and its
+identity has been verified or confirmed, the mirror panel opens and mirroring
+starts automatically. Phones already connected when tracking starts do not start
+automatically; choose **Mirror**. After a tracking interruption, the first
+recovered device snapshot is also treated as a baseline.
+
+To use a different phone or transport, choose **Forget…**, confirm,
+then enroll the replacement. Forgetting stops the stream and removes app-owned
+reconnect approval, but does not revoke Android's debugging authorization or
+shared ADB credentials. Revoke authorization in Wireless Debugging on the phone
+when appropriate.
+
+The app checks the selected transport's hardware serial when available, but this
+is not cryptographic proof of identity or uniqueness. If the serial is unavailable,
+the app asks for explicit confirmation and asks again after disconnect or restart.
+Existing remembered Wi-Fi service approvals are cleared on migration. After
+enrolling a verified Wi-Fi transport, explicitly connect to the matching advertised
+service with the reconnect checkbox enabled to approve reconnect. Use **Forget
+remembered Wi-Fi services** to revoke app reconnect approval. Changed Wi-Fi
+selectors require explicit re-enrollment. ADB's shared server and other clients
+may retain pairings or connections independently.
 
 If the shared ADB server stops (for example `adb kill-server`), the panel shows an
 error and the app waits about two minutes for a server to answer on loopback,
@@ -99,7 +116,14 @@ cannot support the default codecs. SDK keyboard input has limited IME support;
 UHID availability and virtual-display routing vary by Android version.
 
 Closing an unpinned panel stops a stream after ten seconds. Closing a pinned
-window stops it immediately. Teardown attempts to restore the physical screen,
+window stops it immediately. Stop or closing the panel pauses automatic
+mirroring for the rest of the app run until you explicitly choose **Mirror**;
+reconnecting alone does not resume it. A new app run clears the pause but does
+not automatically mirror phones already connected at launch. Automatic
+mirroring can show screen content, notifications and audio from personal or
+work contexts on the Mac; the panel and status icon indicate capture but do not
+isolate work profiles. Capture, networking and screen wake can increase phone
+and Mac battery use. Teardown attempts to restore the physical screen,
 remove its ADB forward, stop the owned ADB child, and delete the per-session
 server JAR. Network/device loss or a crash can prevent cleanup; a temporary
 server JAR or a remote process may remain. ADB uses a separate shared server
