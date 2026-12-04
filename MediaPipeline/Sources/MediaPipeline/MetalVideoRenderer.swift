@@ -68,12 +68,15 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         view.framebufferOnly = true
         view.clearColor = MTLClearColorMake(0, 0, 0, 1)
         view.isPaused = true
-        view.enableSetNeedsDisplay = false
+        // Coalesce submits into AppKit's display cycle; a synchronous draw per frame blocked the
+        // main actor in nextDrawable for about one refresh interval.
+        view.enableSetNeedsDisplay = true
         view.autoResizeDrawable = true
         view.delegate = self
     }
 
-    /// Submit on the main actor. No timer/display link or idle redraw is installed.
+    /// Submit on the main actor. Only the newest submitted frame is drawn on the next display
+    /// cycle; frames superseded before then are dropped. No timer/display link or idle redraw is installed.
     public func submit(_ frame: DecodedVideoFrame) throws {
         let buffer = frame.pixelBuffer
         let format = CVPixelBufferGetPixelFormatType(buffer)
@@ -87,7 +90,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         _ = try colorRows(buffer)
         self.frame = frame
         submittedFrameCount += 1
-        view.draw()
+        view.needsDisplay = true
     }
 
     /// Releases the retained image without a redraw; hide the mirroring view on teardown.

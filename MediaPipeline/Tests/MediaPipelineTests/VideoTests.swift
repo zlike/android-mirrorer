@@ -28,7 +28,8 @@ final class VideoTests: XCTestCase {
     func testRendererCompilesShaderAndDoesNotRedrawWhileIdle() async throws {
         let renderer = try MetalVideoRenderer(onError: { XCTFail("\($0)") })
         XCTAssertTrue(renderer.view.isPaused)
-        XCTAssertFalse(renderer.view.enableSetNeedsDisplay)
+        XCTAssertTrue(renderer.view.enableSetNeedsDisplay)
+        XCTAssertFalse(renderer.view.needsDisplay)
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(renderer.submittedFrameCount, 0)
         XCTAssertEqual(renderer.renderedFrameCount, 0)
@@ -80,11 +81,20 @@ final class VideoTests: XCTestCase {
                    CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane))
         }
         XCTAssertEqual(CVPixelBufferUnlockBaseAddress(buffer, []), kCVReturnSuccess)
+        // Submits do not draw synchronously; they are coalesced into one display-cycle draw.
         try renderer.submit(DecodedVideoFrame(pixelBuffer: buffer, presentationTime: .zero))
-        XCTAssertEqual(renderer.submittedFrameCount, 1)
+        try renderer.submit(DecodedVideoFrame(pixelBuffer: buffer, presentationTime: CMTime(value: 1, timescale: 60)))
+        XCTAssertEqual(renderer.submittedFrameCount, 2)
+        XCTAssertEqual(renderer.renderedFrameCount, 0)
+        renderer.view.draw()
         XCTAssertEqual(renderer.renderedFrameCount, 1)
         try await Task.sleep(nanoseconds: 80_000_000)
-        XCTAssertEqual(renderer.submittedFrameCount, 1)
+        XCTAssertEqual(renderer.submittedFrameCount, 2)
+        XCTAssertEqual(renderer.renderedFrameCount, 1)
+        try renderer.submit(DecodedVideoFrame(pixelBuffer: buffer, presentationTime: CMTime(value: 2, timescale: 60)))
+        renderer.clear()
+        renderer.view.draw()
+        XCTAssertEqual(renderer.submittedFrameCount, 3)
         XCTAssertEqual(renderer.renderedFrameCount, 1)
     }
 
