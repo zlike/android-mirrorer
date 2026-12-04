@@ -6,7 +6,8 @@ struct AndroidMirrorerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Settings {
+        // AppDelegate owns the status item; this keeps SwiftUI from creating a second window.
+        MenuBarExtra("Android Mirrorer", systemImage: "iphone", isInserted: .constant(false)) {
             EmptyView()
         }
         .commands {
